@@ -6,6 +6,7 @@ from numpy.random import Generator
 
 from .commands import ActionResult, Intent, Observation, Packet, Value
 from .communication import Communication, Message, Send
+from .records.capture import Capture
 from .runtime import _Exceeded
 from .sensors import Measurement
 
@@ -15,6 +16,11 @@ class _Controller(ABC):
     rng: Generator
     _command_limit: int
     _communication: Communication
+    _output: Capture
+
+    def log(self, text: str, *, level: str = "INFO") -> None:
+        """Записать сообщение. Доступ к реплею задаёт модуль, а не программа."""
+        self._output.log(text, level)
 
     def _check(self, reason: str, limit: int, actual: int) -> None:
         if actual > limit:

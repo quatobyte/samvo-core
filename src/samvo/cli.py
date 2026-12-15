@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from runpy import run_path
 
@@ -9,6 +10,7 @@ import yaml
 
 from .core import Module, simulate
 from .project import inspect_project, scaffold
+from .records.journal import LEVELS, Journal
 
 
 def create() -> int:
@@ -33,6 +35,10 @@ def main() -> int:
     run = commands.add_parser("run", help="Запустить доверенный локальный модуль")
     run.add_argument("directory", type=Path)
     run.add_argument("--headless", action="store_true", required=True, help="Без графики")
+    run.add_argument("--log", type=Path, help="Записать полный локальный журнал JSONL")
+    run.add_argument("--log-level", choices=LEVELS, default="TRACE", help="Минимальный уровень")
+    run.add_argument("--replay", type=Path, help="Записать публичный реплей")
+    run.add_argument("--frame-hz", type=int, help="Частота кадров реплея в Гц")
     args = parser.parse_args()
     try:
         spec = inspect_project(args.directory)
@@ -41,18 +47,31 @@ def main() -> int:
     if args.command == "check":
         print("OK")
         return 0
+    if args.frame_hz is not None and (
+        args.replay is None or not 1 <= args.frame_hz <= spec.physics_hz
+    ):
+        parser.error("--frame-hz требует --replay и частоту от 1 до physics_hz")
+    if args.log and args.replay and args.log.resolve() == args.replay.resolve():
+        parser.error("Журнал и реплей требуют разных файлов")
     namespace = run_path(str(spec.entry))
     module = namespace.get(spec.classname)
     if not isinstance(module, type) or not issubclass(module, Module):
         parser.error(f"{spec.classname} должен наследоваться от Module")
-    outcome = simulate(
-        module(),
-        spec.backend,
-        physics_hz=spec.physics_hz,
-        steps=spec.steps,
-        seed=spec.seed,
-        entities=spec.entities,
-        communication=spec.communication,
-    )
+    try:
+        with args.log.open("x", encoding="utf-8") if args.log else nullcontext() as stream:
+            outcome = simulate(
+                module(),
+                spec.backend,
+                physics_hz=spec.physics_hz,
+                steps=spec.steps,
+                seed=spec.seed,
+                entities=spec.entities,
+                communication=spec.communication,
+                journal=Journal(stream=stream, min_level=args.log_level),
+                replay=args.replay,
+                frame_hz=args.frame_hz,
+            )
+    except FileExistsError as error:
+        parser.error(f"Файл уже существует — {error.filename}")
     print(json.dumps(outcome, allow_nan=False))
     return 0

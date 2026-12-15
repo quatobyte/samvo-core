@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from math import isfinite
 from typing import TYPE_CHECKING
@@ -38,6 +38,7 @@ class Clock:
 
 
 class System(ABC):
+    log: Callable[..., None]
     rng: Generator
     frequency: int
     priority: int | float = 100
@@ -111,12 +112,16 @@ class Scheduler:
         try:
             for task in self._tasks:
                 task.system.rng = world.rng_for("system", task.registration_id)
+                task.system.log = world._logger(
+                    f"{type(task.system).__name__}:{task.registration_id}"
+                )
                 task.system.initialize(world)
                 initialized.append(task.system)
             yield
         except BaseException as error:
             failure = error
 
+        world._phase = "shutdown"
         for system in reversed(initialized):
             try:
                 system.shutdown(world)

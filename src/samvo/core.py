@@ -3,9 +3,10 @@
 import json
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from hashlib import blake2b
+from pathlib import Path
 from weakref import WeakValueDictionary
 
 import numpy as np
@@ -18,6 +19,8 @@ from .communication import Communication, Groups
 from .entities import Agent, Batch, Entity, Pool
 from .events import EXTERNAL, MEASUREMENT, MESSAGE, EventQueue
 from .programs import Program, Programs
+from .records.frames import Recording
+from .records.journal import Journal
 from .runtime import Runtime
 from .scheduling import Clock, Scheduler, System
 from .sensors import Sensor, SensorSuite
@@ -50,8 +53,13 @@ class World:
         capabilities: Capabilities = _POINT_WORLD,
         communication: Communication = _DEFAULT_COMMUNICATION,
         controller_modes: Sequence[str] = (),
+        journal: Journal | None = None,
     ) -> None:
         self.clock = Clock(physics_hz)
+        self.journal = Journal() if journal is None else journal
+        self._phase = "setup"
+        self._recording: Recording | None = None
+        self._finished = False
         self.scheduler = Scheduler(self.clock, systems)
         if type(seed) is not int or seed < 0:
             raise ValueError("seed должен быть неотрицательным целым числом")
@@ -91,6 +99,30 @@ class World:
             self._register(capabilities.model)
         for kind in (Agent, *entity_types):
             self._register(kind)
+
+    def log(
+        self,
+        text: str,
+        *,
+        level: str = "INFO",
+        source: str = "module",
+        public: bool = False,
+        uid: int | None = None,
+        group: str | None = None,
+    ) -> None:
+        self.journal.emit(
+            self.clock.k, self._phase, source, level, text, public=public, uid=uid, group=group
+        )
+
+    def _logger(self, source: str) -> Callable[..., None]:
+        def log(text: str, **context) -> None:
+            self.log(text, source=source, **context)
+
+        return log
+
+    def finish(self) -> None:
+        """Завершить запуск на ближайшей полной границе, без дополнительного шага."""
+        self._finished = True
 
     def _register(self, kind: type[Entity]) -> None:
         if not isinstance(kind, type) or not issubclass(kind, Entity):
@@ -340,6 +372,8 @@ class World:
                             self._events.push(step, MEASUREMENT, 0, uid, uid, measurement)
                     if commands is not None:
                         for event in self._events.due(self.clock.k, MESSAGE):
+                            if self._recording is not None:
+                                self._recording.delivered(event)
                             commands.deliver(event)
                         plan = commands.plan(self)
             self._commit_structure()
@@ -364,6 +398,7 @@ class World:
 
 
 class Module(ABC):
+    models: Mapping[str, str] | None = None
     controller_modes: Sequence[str] = ()
     systems: Sequence[type[System]] = ()
     entity_types: Sequence[type[Entity]] = ()
@@ -394,8 +429,13 @@ def simulate(
     seed: int = 0,
     entities: Sequence[dict] = (),
     communication: Communication = _DEFAULT_COMMUNICATION,
+    journal: Journal | None = None,
+    replay: Path | None = None,
+    frame_hz: int | None = None,
 ) -> dict:
     backend.validate_step(physics_hz)
+    if replay is None and frame_hz is not None:
+        raise ValueError("Для frame_hz требуется replay")
     world = World(
         physics_hz=physics_hz,
         systems=module.systems,
@@ -405,21 +445,43 @@ def simulate(
         capabilities=backend.capabilities,
         communication=communication,
         controller_modes=module.controller_modes,
+        journal=journal,
     )
+    recording = None
+    if replay is not None:
+        recording = Recording(replay, physics_hz, frame_hz, world.journal.cursor)
+        world._recording = recording
+    world.log("Запуск", source="core", public=True)
     world._load(entities)
     module.setup(world)
     world.prepare()
     dt = 1 / physics_hz
     commands = world._commands
     worker = commands.worker.session() if isinstance(commands, Programs) else nullcontext()
-    with backend.session(world), world.scheduler.session(world), worker:
+    output = recording.session(world, module.models or {}) if recording else nullcontext()
+    world._phase = "initialize"
+    with output, backend.session(world), world.scheduler.session(world), worker:
+        if recording:
+            recording.boundary(world)
         for _ in range(steps):
+            if world._finished:
+                break
+            world._phase = "external"
             for event in world._events.due(world.clock.k, EXTERNAL):
+                if recording:
+                    recording.delivered(event)
                 event.payload(world)
+            world._phase = "systems"
             world.scheduler.update(world)
+            world._phase = "compute"
             world._commit()
+            world._phase = "physics"
             backend.step(world, dt)
             world.clock._advance()
+            if recording:
+                recording.boundary(world, final=world.clock.k == steps or world._finished)
+        world._phase = "finish"
+        world.log("Завершение", source="core", public=True)
     return {
         "steps": world.clock.k,
         "time_s": world.clock.time_s,

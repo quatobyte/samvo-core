@@ -7,6 +7,7 @@ import json
 import runpy
 import sys
 import traceback
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -17,6 +18,7 @@ from numpy.random import default_rng
 from .commands import Header, Intent, Observation, Packet
 from .communication import Communication, Send
 from .player import AgentController, GroupController, TeamController, _Controller
+from .records.capture import Capture
 from .runtime import _Exceeded
 
 CONTROLLERS = {
@@ -33,6 +35,8 @@ class Binding:
     uid: int | None
     limit: int
     seed: int
+    group: str | None
+    public_logs: bool
 
 
 def _encode(packet: Packet) -> tuple:
@@ -138,15 +142,25 @@ def serve(pipe: Connection, instructions: int, communication: Communication) -> 
             if observation is None:
                 pipe.send_bytes(b"null")
                 continue
+            output = Capture()
             try:
-                key = observation.header.assignment_id
-                first = key not in instances
-                if first:
-                    instances[key] = _load(binding, communication)
-                packet = _activate(instances[key], observation, first, instructions)
-                response = json.dumps({"packet": _encode(packet)}, allow_nan=False).encode()
+                with redirect_stdout(output.stdout), redirect_stderr(output.stderr):
+                    key = observation.header.assignment_id
+                    first = key not in instances
+                    if first:
+                        instances[key] = _load(binding, communication)
+                    instance = instances[key]
+                    instance._output = output
+                    packet = _activate(instance, observation, first, instructions)
+                    del instance._output
+                    response = {"packet": _encode(packet), "logs": output.finish()}
+                    data = json.dumps(response, allow_nan=False).encode()
             except BaseException as exc:
                 reason = exc.reason if isinstance(exc, _Exceeded) else type(exc).__name__
-                error = {"error": reason, "traceback": traceback.format_exc()}
-                response = json.dumps(error).encode()
-            pipe.send_bytes(response)
+                error = {
+                    "error": reason,
+                    "traceback": traceback.format_exc(),
+                    "logs": output.finish(),
+                }
+                data = json.dumps(error).encode()
+            pipe.send_bytes(data)

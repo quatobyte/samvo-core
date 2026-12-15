@@ -16,6 +16,7 @@ from ._memory import peak_bytes
 from ._worker import CONTROLLERS, Binding, decode, serve
 from .commands import Observation, Packet
 from .communication import Communication
+from .records.journal import Journal
 from .runtime import ProgramError, Runtime
 from .scheduling import Clock
 
@@ -86,7 +87,7 @@ class _Slot:
         if monotonic() >= self.deadline:
             raise self.error("timeout_s", f"limit={self.runtime.timeout_s}")
 
-    def receive(self) -> Packet | None:
+    def receive(self, logs: dict[int, list]) -> Packet | None:
         try:
             response = json.loads(self.pipe.recv_bytes())
         except (EOFError, OSError, ValueError) as exc:
@@ -94,6 +95,8 @@ class _Slot:
         self.check_deadline()
         if not self.queue:
             return None
+        if response["logs"]:
+            logs[self.queue[0][1].header.assignment_id] = response["logs"]
         if "error" in response:
             raise self.error(response["error"], response["traceback"])
         packet = decode(response["packet"])
@@ -104,7 +107,10 @@ class _Slot:
 
 
 class Workers:
-    def __init__(self, runtime: Runtime, clock: Clock, communication: Communication):
+    def __init__(
+        self, runtime: Runtime, clock: Clock, communication: Communication, journal: Journal
+    ):
+        self.journal = journal
         runtime.check_platform()
         self.runtime = runtime
         self.clock = clock
@@ -135,7 +141,10 @@ class Workers:
         pool = self.pools[participant]
         index = self._next[participant]
         self._next[participant] = (index + 1) % len(pool)
-        binding = Binding(program.mode, program.fixture, uid, program.limit, seed)
+        group = program.scope if program.mode == "group" else None
+        binding = Binding(
+            program.mode, program.fixture, uid, program.limit, seed, group, program.public_logs
+        )
         self._bindings[key] = pool[index], binding
 
     def discard(self, key: int) -> None:
@@ -153,6 +162,27 @@ class Workers:
             for slot in started:
                 slot.ready()
             yield
+        except ProgramError as error:
+            slot = self.pools[error.participant][error.worker]
+            context = {}
+            if slot.queue and error.reason != "memory_bytes":
+                binding, obs = slot.queue[0]
+                context = {
+                    "uid": binding.uid,
+                    "group": binding.group,
+                    "assignment_id": obs.header.assignment_id,
+                }
+            self.journal.emit(
+                error.step,
+                "compute" if slot.queue else "initialize",
+                "runtime",
+                "ERROR",
+                str(error),
+                participant=slot.participant,
+                worker=slot.index,
+                **context,
+            )
+            raise
         finally:
             for slot in started:
                 slot.pipe.close()
@@ -167,6 +197,40 @@ class Workers:
                 process.close()
 
     def __call__(self, observations: tuple[Observation, ...]) -> tuple[Packet, ...]:
+        # За один обмен в памяти ядра не более 64 буферов вывода активаций.
+        if len(observations) <= 64:
+            return self._batch(observations)
+        return tuple(
+            packet
+            for i in range(0, len(observations), 64)
+            for packet in self._batch(observations[i : i + 64])
+        )
+
+    def _batch(self, observations: tuple[Observation, ...]) -> tuple[Packet, ...]:
+        logs = {}
+        try:
+            return self._exchange(observations, logs)
+        finally:
+            # Вывод на диск — вне тайм-аутов активных программ и в порядке назначений.
+            for key in sorted(logs):
+                slot, binding = self._bindings[key]
+                for source, level, text, cut in logs[key]:
+                    self.journal.emit(
+                        self.clock.k,
+                        "compute",
+                        source,
+                        level,
+                        text,
+                        uid=binding.uid,
+                        group=binding.group,
+                        participant=slot.participant,
+                        worker=slot.index,
+                        assignment_id=key,
+                        truncated=cut,
+                        public=binding.public_logs,
+                    )
+
+    def _exchange(self, observations: tuple[Observation, ...], logs: dict) -> tuple[Packet, ...]:
         for obs in observations:
             slot, binding = self._bindings[obs.header.assignment_id]
             slot.queue.append((binding, obs))
@@ -186,7 +250,7 @@ class Workers:
                 slot.check_deadline()
             for pipe in ready:
                 slot = pending[pipe]
-                packet = slot.receive()
+                packet = slot.receive(logs)
                 if packet is not None:
                     packets[packet.header.assignment_id] = packet
                 if slot.queue:

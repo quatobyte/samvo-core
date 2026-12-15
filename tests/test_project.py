@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from samvo.project import inspect_project, scaffold
+from samvo.records import Replay
 
 
 @pytest.fixture
@@ -41,6 +42,27 @@ def test_installed_create_and_headless(tmp_path):
     assert len(result["entities"]) == 1
     assert result["entities"][0]["position"] == pytest.approx([1.0, 0.0, 0.0])
     assert invoke("run", path, "--headless").stdout == run.stdout
+
+
+def test_headless_log_and_replay_options(project):
+    path = project / "run log.jsonl"
+    archive = project / "run frames.svr"
+    args = ("run", project, "--headless")
+    logged = invoke(*args, "--log", path)
+    assert logged.returncode == 0, logged.stderr
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [(r["step"], r["phase"]) for r in lines] == [(0, "setup"), (200, "finish")]
+    recorded = invoke(*args, "--replay", archive, "--frame-hz", "3", "--log-level", "WARNING")
+    assert recorded.returncode == 0, recorded.stderr
+    assert recorded.stdout == logged.stdout
+    with Replay(archive) as replay:
+        assert replay.steps == (0, 67, 134, 200)
+        assert replay.logs(200) == []
+        assert replay.frame(200)["entities"][0]["fields"]["position"][0] == pytest.approx(1.0)
+    assert invoke(*args, "--frame-hz", "1").returncode != 0
+    assert invoke(*args, "--replay", archive, "--frame-hz", "201").returncode != 0
+    assert invoke(*args, "--log", path).returncode != 0
+    assert invoke(*args, "--replay", archive).returncode != 0
 
 
 def test_sdk_spawn_programs_example(project):

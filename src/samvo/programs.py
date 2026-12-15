@@ -25,6 +25,7 @@ class Program:
     rights: Collection[str] | Mapping[int, Collection[str]]
     _: KW_ONLY
     participant: str = "default"
+    public_logs: bool = False
     scope: int | type[Entity] | str | None = None
     priority: int = 100
     limit: int = 64
@@ -42,13 +43,15 @@ class Programs(Commands):
         resolver: ConflictResolver | None,
         runtime: Runtime,
     ) -> None:
-        self.worker = Workers(runtime, world.clock, world.communication)
+        self.worker = Workers(runtime, world.clock, world.communication, world.journal)
         super().__init__(world, actions, (), self.worker, resolver)
         self._classes = defaultdict(list)
         self._next_id = 0
         if not isinstance(programs, Sequence) or not programs:
             raise ValueError("Нужна упорядоченная последовательность назначений программ")
         for program in programs:
+            if type(program.public_logs) is not bool:
+                raise ValueError("public_logs должен быть логическим")
             if program.mode not in modes:
                 raise ValueError(f"Режим управления не разрешён: {program.mode}")
             self.worker.declare(program.participant, program.mode, program.fixture)
