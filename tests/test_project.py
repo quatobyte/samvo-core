@@ -100,6 +100,82 @@ def test_invalid_world_config(project, extra):
         inspect_project(project)
 
 
+def configure_backend(project, name, config):
+    manifest = project / "manifest.yaml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.update(backend=name, physics="configs/physics.yaml")
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    (project / "configs/physics.yaml").write_text(config, encoding="utf-8")
+
+
+def test_sdk_same_module_two_backend_files(project):
+    sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
+    section = sdk.read_text(encoding="utf-8").split("## Модели мира", 1)[1]
+    code = section.split("```python\n", 1)[1].split("```", 1)[0]
+    (project / "module.py").write_text(code, encoding="utf-8")
+    for name, block in zip(("kinematic", "nodes"), section.split("```yaml\n")[1:3], strict=True):
+        configure_backend(project, name, block.split("```", 1)[0])
+        assert invoke("check", project).returncode == 0
+        result = invoke("run", project, "--headless")
+        assert result.returncode == 0, result.stderr
+        (item,) = json.loads(result.stdout)["entities"]
+        if name == "kinematic":
+            assert item["position"] == pytest.approx([2, 0])
+            assert item["velocity"] == pytest.approx([3, 0])
+        else:
+            assert item == {"uid": 1, "node": 2}
+
+
+@pytest.mark.parametrize(
+    ("backend", "config", "message"),
+    [
+        ("other", "{}", "backend"),
+        ("nodes", "physics_hz: 10\ntransitions: [0]", "physics_hz"),
+        ("kinematic", "transitions: [0]", "transitions"),
+    ],
+)
+def test_incompatible_project_stops_before_import(project, backend, config, message):
+    configure_backend(project, backend, config)
+    (project / "module.py").write_text("raise RuntimeError('imported')", encoding="utf-8")
+    for args in [("check", project), ("run", project, "--headless")]:
+        result = invoke(*args)
+        assert result.returncode == 2 and message in result.stderr
+        assert "imported" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("backend", "config"),
+    [
+        ("nodes", {}),
+        ("nodes", {"physics_hz": 200, "transitions": [1]}),
+        ("nodes", {"physics_hz": 200, "transitions": [True]}),
+        ("nodes", {"physics_hz": 200, "transitions": []}),
+        ("nodes", {"physics_hz": 200, "transitions": [0], "dimensions": 2}),
+        ("kinematic", {"dimensions": 4}),
+        ("kinematic", {"dimensions": 2.0}),
+        ("kinematic", {"units": "cm"}),
+        ("kinematic", {"bounds": [[0, 0], [1, 1]]}),
+        ("kinematic", {"bounds": [[0, 0, 0], [1, 0, 1]]}),
+        ("kinematic", {"max_speed": float("inf")}),
+        ("kinematic", {"max_angular_speed": True}),
+        ("kinematic", {"max_acceleration": 0}),
+        ("kinematic", {"contacts": "unknown"}),
+    ],
+)
+def test_invalid_adapter_yaml(project, backend, config):
+    configure_backend(project, backend, yaml.safe_dump(config))
+    with pytest.raises(ValueError):
+        inspect_project(project)
+
+
+def test_physics_path_must_stay_inside_project(project):
+    (project.parent / "outside.yaml").write_text("dimensions: 2", encoding="utf-8")
+    with (project / "manifest.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write("\nphysics: ../outside.yaml\n")
+    with pytest.raises(ValueError, match="outside.yaml"):
+        inspect_project(project)
+
+
 def test_existing_directory_untouched(project):
     entry = project / "module.py"
     entry.write_text("customized", encoding="utf-8")

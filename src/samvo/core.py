@@ -1,15 +1,17 @@
-"""Цикл симуляции и кинематика свободного движения без контактов."""
+"""Мир, структурный барьер и цикл симуляции."""
 
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Sequence
-from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 
+from .backends import Capabilities, ModelEntity, SimulationBackend
 from .entities import Agent, Batch, Entity, Pool
 from .scheduling import Clock, Scheduler, System
+
+_POINT_WORLD = Capabilities(dimensions=3)
 
 
 class World:
@@ -21,6 +23,7 @@ class World:
         entity_types: Sequence[type[Entity]] = (),
         max_entities: int | None = None,
         seed: int = 0,
+        capabilities: Capabilities = _POINT_WORLD,
     ) -> None:
         self.clock = Clock(physics_hz)
         self.scheduler = Scheduler(self.clock, systems)
@@ -28,6 +31,11 @@ class World:
             raise ValueError("seed должен быть неотрицательным целым числом")
         if max_entities is not None and (type(max_entities) is not int or max_entities < 1):
             raise ValueError("max_entities должен быть положительным целым числом")
+        self.capabilities = capabilities
+        capacity = capabilities.capacity
+        if capacity is not None and (max_entities is None or max_entities > capacity):
+            raise ValueError(f"Backend требует max_entities не больше {capacity}")
+        self.model_types: tuple[type[ModelEntity], ...] = ()
         self.seed = seed
         self.rng = np.random.default_rng(seed)
         self._limit = max_entities
@@ -38,7 +46,11 @@ class World:
         self._births: list[tuple[Entity, dict]] = []
         self._deaths: dict[int, Entity] = {}
         self._ready = False
-        for kind in (Entity, Agent, *entity_types):
+        if capabilities.dimensions == 3:
+            self._register(Entity)
+        if capabilities.model is not None:
+            self._register(capabilities.model)
+        for kind in (Agent, *entity_types):
             self._register(kind)
 
     def _register(self, kind: type[Entity]) -> None:
@@ -48,6 +60,16 @@ class World:
             return
         if kind.__name__ in self._types:
             raise ValueError(f"Неоднозначное имя типа: {kind.__name__}")
+        if kind is Entity and self.capabilities.dimensions != 3:
+            raise ValueError("Точка Entity требует трёхмерный backend")
+        if issubclass(kind, ModelEntity):
+            model = self.capabilities.model
+            if model is None or not issubclass(kind, model):
+                raise ValueError(f"Тип {kind.__name__} несовместим с backend")
+            for name, field in model._fields.items():
+                if kind._fields[name] is not field:
+                    raise ValueError(f"Нельзя переопределять поле модели: {name}")
+            self.model_types += (kind,)
         self._types[kind.__name__] = kind
         self._pools[kind] = Pool(kind)
 
@@ -62,9 +84,14 @@ class World:
     def entities(self) -> tuple[Entity, ...]:
         return tuple(self._entities.values())
 
+    def _points(self) -> Pool:
+        if Entity not in self._pools:
+            raise AttributeError("Точки Entity доступны только в трёхмерном мире")
+        return self._pools[Entity]
+
     @property
     def position(self) -> NDArray[np.float64]:
-        pool = self._pools[Entity]
+        pool = self._points()
         return pool.columns["position"][: len(pool.items)]
 
     @position.setter
@@ -73,7 +100,7 @@ class World:
 
     @property
     def velocity(self) -> NDArray[np.float64]:
-        pool = self._pools[Entity]
+        pool = self._points()
         return pool.columns["velocity"][: len(pool.items)]
 
     @velocity.setter
@@ -157,15 +184,6 @@ class Module(ABC):
         """Дополнить или изменить загруженный мир доверенного модуля."""
 
 
-class SimulationBackend(Protocol):
-    def step(self, world: World, dt: float) -> None: ...
-
-
-class KinematicBackend:
-    def step(self, world: World, dt: float) -> None:
-        world.position[:] += world.velocity * dt
-
-
 def _report(item: Entity) -> dict:
     if type(item) is Entity:
         return {"uid": item.uid, "position": item.position.tolist()}
@@ -186,18 +204,20 @@ def simulate(
     seed: int = 0,
     entities: Sequence[dict] = (),
 ) -> dict:
+    backend.validate_step(physics_hz)
     world = World(
         physics_hz=physics_hz,
         systems=module.systems,
         entity_types=module.entity_types,
         max_entities=module.max_entities,
         seed=seed,
+        capabilities=backend.capabilities,
     )
     world._load(entities)
     module.setup(world)
     world.prepare()
     dt = 1 / physics_hz
-    with world.scheduler.session(world):
+    with backend.session(world), world.scheduler.session(world):
         for _ in range(steps):
             world.scheduler.update(world)
             world._commit()

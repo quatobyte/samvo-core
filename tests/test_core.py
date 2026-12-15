@@ -1,6 +1,7 @@
 import pytest
 
 from samvo import Entity, Module, World
+from samvo.backends import Capabilities, SimulationBackend
 from samvo.core import simulate
 
 
@@ -10,7 +11,9 @@ def test_only_selected_backend_advances_world():
             world.spawn(Entity, position=(0, 1, 0), velocity=(10, 0, 0))
             world.spawn(Entity, position=(0, 2, 0))
 
-    class Custom:
+    class Custom(SimulationBackend):
+        capabilities = Capabilities(dimensions=3)
+
         def step(self, world, dt):
             world.position[:, 2] += 2 * dt
 

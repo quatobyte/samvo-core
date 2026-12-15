@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from .backends import SimulationBackend, registry
+
 
 def scaffold(destination: Path) -> None:
     name = destination.name
@@ -45,6 +47,7 @@ class Project:
     steps: int
     seed: int
     entities: tuple[dict, ...]
+    backend: SimulationBackend
 
 
 def inspect_project(directory: Path) -> Project:
@@ -52,9 +55,7 @@ def inspect_project(directory: Path) -> Project:
     data = _read(_file(root, "manifest.yaml", (".yaml",)))
     if type(data.get("core_api")) is not int or data["core_api"] != 1:
         raise ValueError("Поддерживается core_api 1")
-    if data.get("backend") != "kinematic":
-        raise ValueError("В M00 доступен только backend kinematic")
-    for key in ("name", "version", "entrypoint", "world"):
+    for key in ("name", "version", "entrypoint", "world", "backend"):
         if not isinstance(data.get(key), str) or not data[key].strip():
             raise ValueError(f"Требуется строковое поле {key}")
     filename, _, classname = data["entrypoint"].rpartition(":")
@@ -80,4 +81,12 @@ def inspect_project(directory: Path) -> Project:
         fields = spec.get("fields", {})
         if not isinstance(fields, dict) or not all(isinstance(k, str) for k in fields):
             raise ValueError(f"entities[{index}].fields: ожидается отображение с именами полей")
-    return Project(entry, classname, config["physics_hz"], config["steps"], seed, tuple(entities))
+    physics = {}
+    if "physics" in data:
+        path = data["physics"]
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError("physics должен быть путём к YAML адаптера")
+        physics = _read(_file(root, path, (".yaml", ".yml")))
+    hz = config["physics_hz"]
+    backend = registry.create(data["backend"], physics, hz)
+    return Project(entry, classname, hz, config["steps"], seed, tuple(entities), backend)

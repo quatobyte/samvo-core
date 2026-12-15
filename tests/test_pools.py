@@ -2,7 +2,8 @@ import numpy as np
 import pytest
 
 from samvo import Agent, Entity, Module, System, World
-from samvo.core import KinematicBackend, simulate
+from samvo.backends import Capabilities, KinematicBackend, SimulationBackend
+from samvo.core import simulate
 
 
 class Node(Agent):
@@ -73,7 +74,9 @@ def test_fixed_limit_rejects_whole_commit_before_backend():
             self.world = world
             self.old = world.spawn(Node, charge=42)
 
-    class Backend:
+    class Backend(SimulationBackend):
+        capabilities = Capabilities(dimensions=3)
+
         def step(self, world, dt):
             pytest.fail("backend не должен видеть отклонённую структуру")
 

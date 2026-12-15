@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from samvo import Agent, Entity, Field, Module, World
-from samvo.core import KinematicBackend, simulate
+from samvo.backends import KinematicBackend
+from samvo.core import simulate
 
 
 class Sensor(Agent):

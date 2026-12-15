@@ -7,7 +7,7 @@ from runpy import run_path
 
 import yaml
 
-from .core import KinematicBackend, Module, simulate
+from .core import Module, simulate
 from .project import inspect_project, scaffold
 
 
@@ -47,7 +47,7 @@ def main() -> int:
         parser.error(f"{spec.classname} должен наследоваться от Module")
     outcome = simulate(
         module(),
-        KinematicBackend(),
+        spec.backend,
         physics_hz=spec.physics_hz,
         steps=spec.steps,
         seed=spec.seed,

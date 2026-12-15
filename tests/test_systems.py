@@ -1,7 +1,8 @@
 import pytest
 
 from samvo import Entity, Module, System
-from samvo.core import KinematicBackend, simulate
+from samvo.backends import Capabilities, KinematicBackend, SimulationBackend
+from samvo.core import simulate
 
 
 class Scene(Module):
@@ -92,7 +93,9 @@ def test_invalid_schedule_before_start(mode, rate):
         scheduling = mode
         frequency = rate
 
-    class Backend:
+    class Backend(SimulationBackend):
+        capabilities = Capabilities(dimensions=3)
+
         def step(self, world, dt):
             pytest.fail("advanced before validation")
 
@@ -167,7 +170,9 @@ def test_stable_priority_and_one_backend_step_per_interval():
         priority = -0.5
         digit = 3
 
-    class Backend:
+    class Backend(SimulationBackend):
+        capabilities = Capabilities(dimensions=3)
+
         def step(self, world, dt):
             events.append(("step", world.clock.k, dt, world.velocity[0, 0]))
             world.velocity[0, 0] = 0
@@ -217,7 +222,9 @@ def test_shutdown_preserves_first_failure(failure):
         def shutdown(self, world):
             stopped.append(("Third", world.clock.k))
 
-    class Backend:
+    class Backend(SimulationBackend):
+        capabilities = Capabilities(dimensions=3)
+
         def step(self, world, dt):
             if failure == "step" and world.clock.k == 1:
                 raise original
