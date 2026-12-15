@@ -1,4 +1,4 @@
-"""Пиковый резидентный объём дочернего процесса в байтах, включая интерпретатор."""
+"""Пиковый резидентный объём текущего или дочернего процесса в байтах."""
 
 import sys
 from multiprocessing.process import BaseProcess
@@ -17,21 +17,27 @@ if sys.platform == "win32":
             ("remaining", ct.c_size_t * 7),
         ]
 
-    _query = ct.WinDLL("kernel32", use_last_error=True).K32GetProcessMemoryInfo
+    _kernel = ct.WinDLL("kernel32", use_last_error=True)
+    _current = _kernel.GetCurrentProcess
+    _current.argtypes = ()
+    _current.restype = wintypes.HANDLE
+    _query = _kernel.K32GetProcessMemoryInfo
     _query.argtypes = (wintypes.HANDLE, ct.POINTER(_Counters), wintypes.DWORD)
     _query.restype = wintypes.BOOL
 
-    def peak_bytes(process: BaseProcess) -> int:
+    def peak_bytes(process: BaseProcess | None = None) -> int:
+        handle = _current() if process is None else process.sentinel
         counters = _Counters()
         counters.cb = ct.sizeof(counters)
-        if not _query(process.sentinel, ct.byref(counters), counters.cb):
+        if not _query(handle, ct.byref(counters), counters.cb):
             raise ct.WinError(ct.get_last_error())
         return counters.PeakWorkingSetSize
 
 else:
 
-    def peak_bytes(process: BaseProcess) -> int:
-        with Path(f"/proc/{process.pid}/status").open("rb") as status:
+    def peak_bytes(process: BaseProcess | None = None) -> int:
+        pid = "self" if process is None else process.pid
+        with Path(f"/proc/{pid}/status").open("rb") as status:
             for line in status:
                 if line.startswith(b"VmHWM:"):
                     return int(line.split()[1]) * 1024

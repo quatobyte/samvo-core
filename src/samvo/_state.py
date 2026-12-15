@@ -340,6 +340,7 @@ def export_world(world: World, module: Module, symbols: Symbols) -> dict:
     return {
         "k": world.clock.k,
         "finished": world._finished,
+        "profile": world._profile._export() if world._profile is not None else None,
         "pools": _pools(world, symbols),
         "order": list(world._entities),
         "groups": {name: sorted(group) for name, group in world.groups._named.items()},

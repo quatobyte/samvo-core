@@ -133,6 +133,8 @@ class Commands:
         for key, assignment in self.assignments.items():
             if not self._cadences[key].due(world.clock.k, world.clock.physics_hz):
                 continue
+            if world._profile is not None and assignment.owner_uid is not None:
+                world._profile._totals.activations += 1
             visible = tuple(
                 observe(world, uid)
                 for uid in assignment.rights

@@ -3,11 +3,13 @@
 import keyword
 from dataclasses import dataclass
 from pathlib import Path
+from runpy import run_path
 
 import yaml
 
 from .backends import SimulationBackend, registry
 from .communication import Communication
+from .core import Module
 
 
 def scaffold(destination: Path) -> None:
@@ -50,11 +52,23 @@ class Project:
     entities: tuple[dict, ...]
     backend: SimulationBackend
     communication: Communication
+    name: str
+    version: str
+    backend_name: str
+    inputs: tuple[Path, ...]
+
+    def load_module(self) -> type[Module]:
+        """Исполнить только доверенную точку входа, не файлы участников."""
+        module = run_path(str(self.entry)).get(self.classname)
+        if not isinstance(module, type) or not issubclass(module, Module):
+            raise ValueError(f"{self.classname} должен наследоваться от Module")
+        return module
 
 
 def inspect_project(directory: Path) -> Project:
     root = directory.resolve()
-    data = _read(_file(root, "manifest.yaml", (".yaml",)))
+    manifest = _file(root, "manifest.yaml", (".yaml",))
+    data = _read(manifest)
     if type(data.get("core_api")) is not int or data["core_api"] != 1:
         raise ValueError("Поддерживается core_api 1")
     for key in ("name", "version", "entrypoint", "world", "backend"):
@@ -64,7 +78,9 @@ def inspect_project(directory: Path) -> Project:
     if not classname.isidentifier() or keyword.iskeyword(classname):
         raise ValueError("Ожидается entrypoint вида module.py:Demo")
     entry = _file(root, filename, (".py",))
-    config = _read(_file(root, data["world"], (".yaml", ".yml")))
+    world = _file(root, data["world"], (".yaml", ".yml"))
+    inputs = [manifest, entry, world]
+    config = _read(world)
     for key in ("physics_hz", "steps"):
         if type(config.get(key)) is not int or config[key] < 1:
             raise ValueError(f"{key} должен быть положительным целым числом")
@@ -88,7 +104,8 @@ def inspect_project(directory: Path) -> Project:
         path = data["physics"]
         if not isinstance(path, str) or not path.strip():
             raise ValueError("physics должен быть путём к YAML адаптера")
-        physics = _read(_file(root, path, (".yaml", ".yml")))
+        inputs.append(_file(root, path, (".yaml", ".yml")))
+        physics = _read(inputs[-1])
     hz = config["physics_hz"]
     backend = registry.create(data["backend"], physics, hz)
     options = config.get("communication", {})
@@ -109,4 +126,8 @@ def inspect_project(directory: Path) -> Project:
         tuple(entities),
         backend,
         Communication(**options),
+        data["name"],
+        data["version"],
+        data["backend"],
+        tuple(inputs),
     )

@@ -18,7 +18,8 @@ from .checkpoint import CheckpointError, Checkpoints
 from .commands import Action, ActionResult, Assignment, Candidate, ConflictResolver, Source, Target
 from .communication import Communication, Groups
 from .entities import Agent, Batch, Entity, Pool
-from .events import EXTERNAL, MEASUREMENT, MESSAGE, EventQueue
+from .events import EXTERNAL, MEASUREMENT, MESSAGE, Event, EventQueue
+from .profile import Profile
 from .programs import Program, Programs
 from .records.frames import Recording
 from .records.journal import Journal
@@ -61,6 +62,7 @@ class World:
         self.journal = Journal() if journal is None else journal
         self._phase = "setup"
         self._recording: Recording | None = None
+        self._profile: Profile | None = None
         self._finished = False
         self.scheduler = Scheduler(self.clock, systems, restore=_restore)
         if type(seed) is not int or seed < 0:
@@ -364,6 +366,12 @@ class World:
         self._sensors.prepare(self)
         self._ready = True
 
+    def _delivered(self, event: Event) -> None:
+        if self._recording is not None:
+            self._recording.delivered(event)
+        if self._profile is not None:
+            self._profile._delivered(event)
+
     def _commit(self) -> None:
         try:
             commands = self._commands
@@ -374,8 +382,7 @@ class World:
                             self._events.push(step, MEASUREMENT, 0, uid, uid, measurement)
                     if commands is not None:
                         for event in self._events.due(self.clock.k, MESSAGE):
-                            if self._recording is not None:
-                                self._recording.delivered(event)
+                            self._delivered(event)
                             commands.deliver(event)
                         plan = commands.plan(self)
             self._commit_structure()
@@ -437,7 +444,10 @@ def simulate(
     checkpoint: Path | None = None,
     checkpoint_every: int | None = None,
     restore: Path | None = None,
+    profile: Profile | None = None,
 ) -> dict:
+    if profile is not None:
+        profile._reset()
     backend.validate_step(physics_hz)
     if checkpoint_every is not None and (
         checkpoint is None or type(checkpoint_every) is not int or checkpoint_every < 1
@@ -476,6 +486,9 @@ def simulate(
         world._load(entities)
         module.setup(world)
         world.prepare()
+    if profile is not None:
+        profile._prepare(world, state)
+        world._profile = profile
     dt = 1 / physics_hz
     commands = world._commands
     worker = commands.worker.session() if isinstance(commands, Programs) else nullcontext()
@@ -507,10 +520,11 @@ def simulate(
         for _ in range(world.clock.k, steps):
             if world._finished:
                 break
+            if profile is not None:
+                profile._begin()
             world._phase = "external"
             for event in world._events.due(world.clock.k, EXTERNAL):
-                if recording:
-                    recording.delivered(event)
+                world._delivered(event)
                 event.payload(world)
             world._phase = "systems"
             world.scheduler.update(world)
@@ -519,20 +533,27 @@ def simulate(
             world._phase = "physics"
             backend.step(world, dt)
             world.clock._advance()
+            if profile is not None:
+                profile._complete(world.clock.k)
             if recording or checkpoints:
                 final = world.clock.k == steps or world._finished
                 if recording:
                     recording.boundary(world, final=final)
                 if checkpoints:
                     checkpoints.boundary(world, final)
+        if profile is not None:
+            profile._sample_peak()
         world._phase = "finish"
         world.log("Завершение", source="core", public=True)
     return _outcome(world)
 
 
 def _outcome(world: World) -> dict:
-    return {
+    result = {
         "steps": world.clock.k,
         "time_s": world.clock.time_s,
         "entities": [_report(item) for item in world.entities],
     }
+    if world._profile is not None:
+        result["profile"] = world._profile._report(world)
+    return result

@@ -60,11 +60,28 @@ samvo run scratch/my_project --headless --restore scratch/points
 
 Первая команда сохранит `100.svc` при X ≈ 0,5 м. Вторая продолжит до шага 200 из YAML, X ≈ 1 м. `--until N` задаёт абсолютную границу для обеих команд. Для периодической записи добавь к первой команде `--checkpoint-every 25`. Точки содержат приватную память. Используй только собственные доверенные файлы и неизменённый проект. [Формат, совместимость и ограничения](docs/SDK.md#полные-контрольные-точки--m09). Проверка вехи: `.\.venv\Scripts\python.exe -m pytest -q tests/test_checkpoint.py tests/test_worker_state.py tests/test_store.py tests/test_project.py`.
 
+## Эксперименты и профиль M10
+
+На исходном шаблоне без воркеров:
+
+```powershell
+samvo run scratch/my_project --headless --profile
+@'
+seeds: [1, 2, 3]
+repeats: 2
+process_budget: 3
+checkpoint_every: 100
+'@ | Set-Content -Encoding utf8 scratch/matrix.yaml
+samvo experiment scratch/my_project scratch/matrix.yaml --output scratch/series
+```
+
+Две сессии одновременно, шесть запусков. Повтори последнюю команду после прерывания: завершённые строки не перезапускаются. В `scratch/series` находятся `manifest.json`, исходные `results.csv` и `results.json`, сводные `aggregates.csv` и `aggregates.json`. Ошибки и тайм-ауты учитываются отдельно от средних. [Пример 2 × 2 × 5, бюджет процессов и единицы измерения](docs/SDK.md#эксперименты-и-профиль--m10). Проверка вехи: `.\.venv\Scripts\python.exe -m pytest -q tests/test_experiments.py tests/test_profile.py tests/test_results.py`.
+
 ## Работа с Codex
 
 Открой в Codex папку с этим README. [AGENTS.md](AGENTS.md) задаёт правила, [план разработки](docs/ROADMAP.md) указывает текущую задачу. Первая команда для продолжения работы
 
-> Выполни только M10 по prompts/M10.md. Сверь изменения с docs/DECISIONS.md, прогони проверки и обнови статус в docs/ROADMAP.md. Без коммита и push.
+> Выполни только M11 по prompts/M11.md. Сверь изменения с docs/DECISIONS.md, прогони проверки и обнови статус в docs/ROADMAP.md. Без коммита и push.
 
 ```powershell
 .\tools\check.ps1
