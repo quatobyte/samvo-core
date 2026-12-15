@@ -4,7 +4,7 @@ import json
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from hashlib import blake2b
 from weakref import WeakValueDictionary
 
@@ -17,6 +17,7 @@ from .commands import Action, ActionResult, Assignment, Candidate, ConflictResol
 from .communication import Communication, Groups
 from .entities import Agent, Batch, Entity, Pool
 from .events import EXTERNAL, MEASUREMENT, MESSAGE, EventQueue
+from .programs import Program, Programs
 from .scheduling import Clock, Scheduler, System
 from .sensors import Sensor, SensorSuite
 from .spatial import SpatialHash
@@ -46,6 +47,7 @@ class World:
         seed: int = 0,
         capabilities: Capabilities = _POINT_WORLD,
         communication: Communication = _DEFAULT_COMMUNICATION,
+        controller_modes: Sequence[str] = (),
     ) -> None:
         self.clock = Clock(physics_hz)
         self.scheduler = Scheduler(self.clock, systems)
@@ -75,6 +77,9 @@ class World:
         self._deaths: dict[int, Entity] = {}
         self._ready = False
         self._commands: Commands | None = None
+        self._controller_modes = frozenset(controller_modes)
+        if not self._controller_modes <= {"agent", "group", "team"}:
+            raise ValueError("Неизвестный режим управления")
         self._computing = False
         self._point_views = WeakValueDictionary()
         self.groups = Groups(self)
@@ -227,9 +232,14 @@ class World:
         if self._ready:
             self._births.append((item, values))
         else:
-            pool.add(item, values)
-            self._entities[item.uid] = item
+            self._add(item, values)
         return item
+
+    def _add(self, item: Entity, values: dict) -> None:
+        item._pool.add(item, values)
+        self._entities[item.uid] = item
+        if isinstance(self._commands, Programs):
+            self._commands.add_agent(self, item)
 
     def destroy(self, uid: int) -> None:
         if self._computing:
@@ -270,6 +280,18 @@ class World:
         if self._ready or self._commands is not None:
             raise RuntimeError("Конфигурация команд уже зафиксирована")
         self._commands = Commands(self, actions, assignments, source, resolver)
+
+    def configure_programs(
+        self,
+        *,
+        actions: Sequence[Action],
+        programs: Sequence[Program],
+        resolver: ConflictResolver | None = None,
+    ) -> None:
+        """Назначить встроенные доверенные фикстуры вместо источника M04."""
+        if self._ready or self._commands is not None:
+            raise RuntimeError("Конфигурация команд уже зафиксирована")
+        self._commands = Programs(self, actions, programs, self._controller_modes, resolver)
 
     @property
     def active_actions(self) -> tuple[Candidate, ...]:
@@ -331,11 +353,11 @@ class World:
         if self._deaths:
             self._remove(self._deaths)
         for item, values in self._births:
-            item._pool.add(item, values)
-            self._entities[item.uid] = item
+            self._add(item, values)
 
 
 class Module(ABC):
+    controller_modes: Sequence[str] = ()
     systems: Sequence[type[System]] = ()
     entity_types: Sequence[type[Entity]] = ()
     max_entities: int | None = None
@@ -375,12 +397,15 @@ def simulate(
         seed=seed,
         capabilities=backend.capabilities,
         communication=communication,
+        controller_modes=module.controller_modes,
     )
     world._load(entities)
     module.setup(world)
     world.prepare()
     dt = 1 / physics_hz
-    with backend.session(world), world.scheduler.session(world):
+    commands = world._commands
+    worker = commands.worker.session() if isinstance(commands, Programs) else nullcontext()
+    with backend.session(world), world.scheduler.session(world), worker:
         for _ in range(steps):
             for event in world._events.due(world.clock.k, EXTERNAL):
                 event.payload(world)

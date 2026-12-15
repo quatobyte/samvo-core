@@ -65,6 +65,13 @@ class Groups:
             raise ValueError(f"Неизвестная группа: {name}")
         return self._named[name]
 
+    def contains(self, name: str, uid: int) -> bool:
+        """Проверить одного адресата без построения полного списка группы."""
+        kind = self._world._types.get(name)
+        if kind is not None:
+            return type(self._world.get(uid)) is kind
+        return uid in self._named[name]
+
     def members(self, name: str) -> tuple[int, ...]:
         """Получить состав одной группы по возрастанию UID."""
         return tuple(sorted(self._uids(name)))

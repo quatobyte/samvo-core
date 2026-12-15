@@ -36,6 +36,7 @@ class Measurement:
     name: str
     step: int
     readings: tuple[Reading, ...]
+    contact: bool = False
 
 
 class Sensor(ABC):
@@ -327,4 +328,5 @@ class SensorSuite:
                     )
                     for value, target in results
                 )
-                yield step + entry.delay, uid, Measurement(name, step, readings)
+                measurement = Measurement(name, step, readings, isinstance(entry.sensor, Contact))
+                yield step + entry.delay, uid, measurement

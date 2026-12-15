@@ -90,6 +90,7 @@ class Observation:
     results: tuple[ActionResult, ...]
     measurements: tuple[Measurement, ...] = ()
     messages: tuple[Message, ...] = ()
+    events: tuple[ActionResult | Measurement | Message, ...] = ()
 
 
 Source = Callable[[tuple[Observation, ...]], Iterable[Packet]]
@@ -104,6 +105,7 @@ class Assignment:
     limit: int = 64
     frequency: int | None = None
     scheduling: str = "strict"
+    group: str | None = None
 
 
 @dataclass(frozen=True)

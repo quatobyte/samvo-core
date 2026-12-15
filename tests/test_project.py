@@ -43,6 +43,17 @@ def test_installed_create_and_headless(tmp_path):
     assert invoke("run", path, "--headless").stdout == run.stdout
 
 
+def test_sdk_spawn_programs_example(project):
+    sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
+    section = sdk.read_text(encoding="utf-8").split("## Программы и контроллеры", 1)[1]
+    code = section.split("```python\n", 1)[1].split("```", 1)[0]
+    (project / "module.py").write_text(code, encoding="utf-8")
+    assert invoke("check", project).returncode == 0
+    run = invoke("run", project, "--headless")
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["entities"] == [{"uid": 1, "value": 2}, {"uid": 2, "value": 200}]
+
+
 def test_sdk_delayed_message_example(project):
     sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
     section = sdk.read_text(encoding="utf-8").split("## Сенсоры и связь", 1)[1]

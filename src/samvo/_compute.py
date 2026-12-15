@@ -23,8 +23,9 @@ from .commands import (
     observe,
 )
 from .communication import Message, Send, route
-from .events import MEASUREMENT, MESSAGE, Event, delay_steps
+from .events import MESSAGE, Event, delay_steps
 from .scheduling import Cadence
+from .sensors import Measurement
 
 if TYPE_CHECKING:
     from .core import World
@@ -69,52 +70,63 @@ class Commands:
         self.assignments = {}
         self._cadences = {}
         self._listeners = defaultdict(list)
-        self._messages = defaultdict(list)
-        self._measurements = defaultdict(list)
-        self._feedback = defaultdict(list)
+        self._inbox = defaultdict(list)
         self._delay = max(1, delay_steps(world.communication.delay, world.clock.physics_hz))
         for assignment in assignments:
-            key = assignment.assignment_id
-            if not _index(key) or key in self.assignments:
-                raise ValueError("Неверный или повторный ID назначения")
-            if type(assignment.priority) is not int or not _index(assignment.limit):
-                raise ValueError("Неверный приоритет или лимит назначения")
-            self._cadences[key] = Cadence(
-                world.clock.physics_hz,
-                assignment.frequency,
-                assignment.scheduling,
-                f"Assignment {key}",
-            )
-            if assignment.owner_uid is not None:
-                world.get(assignment.owner_uid)
-                self._listeners[assignment.owner_uid].append(key)
-            rights = {}
-            for uid, names in assignment.rights.items():
-                item = world.get(uid)
-                if isinstance(names, str):
-                    raise TypeError("Права UID задаются коллекцией имён команд")
-                for name in names:
-                    if name not in self.actions or not isinstance(
-                        item, self.actions[name].target_type
-                    ):
-                        raise ValueError(f"Команда {name} недоступна для UID {uid}")
-                rights[uid] = frozenset(names)
-            self.assignments[key] = replace(assignment, rights=dict(sorted(rights.items())))
+            self.register(world, assignment)
         self.assignments = dict(sorted(self.assignments.items()))
         self.active: dict[Channel, Candidate] = {}
         self.results: tuple[ActionResult, ...] = ()
 
+    def _cadence(self, world: World, assignment: Assignment) -> Cadence:
+        key = assignment.assignment_id
+        if not _index(key) or key in self.assignments:
+            raise ValueError("Неверный или повторный ID назначения")
+        if type(assignment.priority) is not int or not _index(assignment.limit):
+            raise ValueError("Неверный приоритет или лимит назначения")
+        hz = world.clock.physics_hz
+        cadence = Cadence(hz, assignment.frequency, assignment.scheduling, f"Assignment {key}")
+        # Новое назначение на Commit k начинает с общей фазы расписания на k+1.
+        if cadence.period is None:
+            cadence.accumulator = world.clock.k * cadence.frequency % hz
+        return cadence
+
+    def _check_names(self, kind, names, target) -> None:
+        if isinstance(names, str):
+            raise TypeError("Права UID задаются коллекцией имён команд")
+        for name in names:
+            if name not in self.actions or not issubclass(kind, self.actions[name].target_type):
+                raise ValueError(f"Команда {name} недоступна для {target}")
+
+    def register(self, world: World, assignment: Assignment) -> None:
+        key = assignment.assignment_id
+        cadence = self._cadence(world, assignment)
+        if assignment.group is not None:
+            world.groups.members(assignment.group)
+        rights = {}
+        for uid, names in sorted(assignment.rights.items()):
+            self._check_names(type(world.get(uid)), names, f"UID {uid}")
+            rights[uid] = frozenset(names)
+        if assignment.owner_uid is not None:
+            world.get(assignment.owner_uid)
+            self._listeners[assignment.owner_uid].append(key)
+        self._cadences[key] = cadence
+        self.assignments[key] = replace(assignment, rights=rights)
+
     def deliver(self, event: Event) -> None:
-        inbox = self._measurements if event.stage == MEASUREMENT else self._messages
         for key in self._listeners.get(event.recipient, ()):
-            inbox[key].append(event.payload)
+            self._inbox[key].append(event.payload)
 
     def remove(self, uid: int) -> None:
         for key in self._listeners.pop(uid, ()):
             del self.assignments[key], self._cadences[key]
-            self._feedback.pop(key, None)
-            self._measurements.pop(key, None)
-            self._messages.pop(key, None)
+            self._inbox.pop(key, None)
+
+    @staticmethod
+    def _in_scope(world: World, assignment: Assignment, uid: int) -> bool:
+        return uid in world._entities and (
+            assignment.group is None or world.groups.contains(assignment.group, uid)
+        )
 
     def _snapshot(self, world: World) -> tuple[Observation, ...]:
         observations = []
@@ -122,15 +134,19 @@ class Commands:
             if not self._cadences[key].due(world.clock.k, world.clock.physics_hz):
                 continue
             visible = tuple(
-                observe(world, uid) for uid in assignment.rights if uid in world._entities
+                observe(world, uid)
+                for uid in assignment.rights
+                if self._in_scope(world, assignment, uid)
             )
+            events = tuple(self._inbox.pop(key, ()))
             observations.append(
                 Observation(
                     Header(self.run_id, world.clock.k, key),
                     visible,
-                    tuple(self._feedback.pop(key, ())),
-                    tuple(self._measurements.pop(key, ())),
-                    tuple(self._messages.pop(key, ())),
+                    tuple(e for e in events if isinstance(e, ActionResult)),
+                    tuple(e for e in events if isinstance(e, Measurement)),
+                    tuple(e for e in events if isinstance(e, Message)),
+                    events,
                 )
             )
         return tuple(observations)
@@ -145,7 +161,7 @@ class Commands:
         ):
             raise ValueError("Неверный формат намерения")
         uid, name = intent.target_uid, intent.action_id
-        if uid not in world._entities or name not in assignment.rights.get(uid, ()):
+        if name not in assignment.rights.get(uid, ()) or not self._in_scope(world, assignment, uid):
             raise ValueError(f"Нет прав на команду {name} для UID {uid}")
         action = self.actions[name]
         if len(intent.args) != len(action.args):
@@ -230,6 +246,9 @@ class Commands:
             return "owner_removed"
         if candidate.intent.target_uid in world._deaths:
             return "target_removed"
+        assignment = self.assignments[candidate.assignment_id]
+        if not self._in_scope(world, assignment, candidate.intent.target_uid):
+            return "scope_lost"
         return None
 
     def _select(self, options: tuple[Candidate, ...], active: Candidate | None) -> Candidate | None:
@@ -314,7 +333,7 @@ class Commands:
         for result in self.results:
             key = result.candidate.assignment_id
             if key in self.assignments:
-                self._feedback[key].append(result)
+                self._inbox[key].append(result)
 
         # Порядок частей пакета не влияет ни на очередь, ни на выборку потерь.
         plan.outgoing.sort(key=lambda d: (d.assignment.assignment_id, d.message.local_seq))
