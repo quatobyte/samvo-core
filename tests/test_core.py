@@ -24,9 +24,20 @@ def test_only_selected_backend_advances_world():
 @pytest.mark.parametrize("position", [(1, 2), (0, 0, float("nan")), (0, float("inf"), 0)])
 def test_bad_vector(position):
     world = World()
-    world.spawn(Entity, position=position)
     with pytest.raises(ValueError):
-        world.prepare()
+        world.spawn(Entity, position=position)
+    assert not world.entities
+
+
+def test_point_arrays_and_objects_share_storage():
+    world = World()
+    point = world.spawn(Entity, position=(1, 0, 0))
+    world.prepare()
+    world.velocity += (2, 0, 0)
+    world.position += world.velocity
+    assert point.position.tolist() == [3, 0, 0]
+    point.velocity = (0, 0, 1)
+    assert world.velocity.tolist() == [[0, 0, 1]]
 
 
 def test_empty_scene():

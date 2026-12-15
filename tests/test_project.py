@@ -4,6 +4,7 @@ import sys
 import sysconfig
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 
@@ -29,7 +30,9 @@ def invoke(*args):
 def test_installed_create_and_headless(tmp_path):
     executable = "create.exe" if sys.platform == "win32" else "create"
     path = tmp_path / "space in path" / "my_project"
-    subprocess.run([Path(sysconfig.get_path("scripts")) / executable, path], check=True, timeout=30)
+    create = [Path(sysconfig.get_path("scripts")) / executable, path]
+    subprocess.run(create, check=True, timeout=30)
+    assert subprocess.run(create, capture_output=True, timeout=30).returncode != 0
     assert invoke("check", path).returncode == 0
     run = invoke("run", path, "--headless")
     assert run.returncode == 0, run.stderr
@@ -50,6 +53,51 @@ def test_sdk_system_example(project):
     result = json.loads(run.stdout)
     assert result["steps"] == 200 and result["time_s"] == 1
     assert result["entities"][0]["position"] == pytest.approx([1.5, 0, 0])
+
+
+def test_sdk_yaml_before_setup_and_seeded_generation(project):
+    sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
+    section = sdk.read_text(encoding="utf-8").split("## Сущности и поля", 1)[1]
+    code = section.split("```python\n", 1)[1].split("```", 1)[0]
+    config = section.split("```yaml\n", 1)[1].split("```", 1)[0]
+    (project / "module.py").write_text(code, encoding="utf-8")
+    path = project / "configs/world.yaml"
+    path.write_text(config, encoding="utf-8")
+    assert invoke("check", project).returncode == 0
+
+    def run():
+        result = invoke("run", project, "--headless")
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)["entities"]
+
+    first = run()
+    assert first[0] == {"uid": 1, "energy": 69, "consumption": 2}
+    initial = np.random.default_rng(42).integers(10, 100)
+    assert first[1] == {"uid": 2, "energy": initial - 0.125, "consumption": 0.25}
+    assert run() == first
+    path.write_text(config.replace("seed: 42", "seed: 43"), encoding="utf-8")
+    changed = run()
+    assert changed[0] == first[0]
+    assert changed[1]["energy"] != first[1]["energy"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "seed: true",
+        "seed: -1",
+        "seed: 2.5",
+        "entities: null",
+        "entities: [null]",
+        "entities: [{type: 3}]",
+        "entities: [{type: Entity, typo: 1}]",
+        "entities: [{type: Entity, fields: [1]}]",
+    ],
+)
+def test_invalid_world_config(project, extra):
+    (project / "configs/world.yaml").write_text(f"physics_hz: 5\nsteps: 1\n{extra}", "utf-8")
+    with pytest.raises(ValueError, match="seed|entities"):
+        inspect_project(project)
 
 
 def test_existing_directory_untouched(project):

@@ -45,6 +45,13 @@ def main() -> int:
     module = namespace.get(spec.classname)
     if not isinstance(module, type) or not issubclass(module, Module):
         parser.error(f"{spec.classname} должен наследоваться от Module")
-    outcome = simulate(module(), KinematicBackend(), physics_hz=spec.physics_hz, steps=spec.steps)
+    outcome = simulate(
+        module(),
+        KinematicBackend(),
+        physics_hz=spec.physics_hz,
+        steps=spec.steps,
+        seed=spec.seed,
+        entities=spec.entities,
+    )
     print(json.dumps(outcome, allow_nan=False))
     return 0

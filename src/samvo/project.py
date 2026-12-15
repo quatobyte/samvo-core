@@ -43,6 +43,8 @@ class Project:
     classname: str
     physics_hz: int
     steps: int
+    seed: int
+    entities: tuple[dict, ...]
 
 
 def inspect_project(directory: Path) -> Project:
@@ -63,4 +65,19 @@ def inspect_project(directory: Path) -> Project:
     for key in ("physics_hz", "steps"):
         if type(config.get(key)) is not int or config[key] < 1:
             raise ValueError(f"{key} должен быть положительным целым числом")
-    return Project(entry, classname, config["physics_hz"], config["steps"])
+    seed = config.get("seed", 0)
+    if type(seed) is not int or seed < 0:
+        raise ValueError("seed должен быть неотрицательным целым числом")
+    entities = config.get("entities", [])
+    if not isinstance(entities, list):
+        raise ValueError("entities должен быть списком")
+    for index, spec in enumerate(entities):
+        if not isinstance(spec, dict) or spec.keys() - {"type", "fields"}:
+            raise ValueError(f"entities[{index}]: ожидаются type и необязательные fields")
+        name = spec.get("type")
+        if not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name):
+            raise ValueError(f"entities[{index}].type: ожидается имя класса")
+        fields = spec.get("fields", {})
+        if not isinstance(fields, dict) or not all(isinstance(k, str) for k in fields):
+            raise ValueError(f"entities[{index}].fields: ожидается отображение с именами полей")
+    return Project(entry, classname, config["physics_hz"], config["steps"], seed, tuple(entities))
