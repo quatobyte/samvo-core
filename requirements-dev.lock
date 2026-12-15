@@ -1,0 +1,12 @@
+# Tested version set on CPython 3.13 / Windows x64. pip constraints for tools/bootstrap.ps1.
+colorama==0.4.6
+iniconfig==2.3.1
+numpy==2.5.5
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
+PyYAML==6.0.5
+ruff==0.17.7
+setuptools==84.2.1
+wheel==0.48.0

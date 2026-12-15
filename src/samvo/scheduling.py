@@ -1,0 +1,147 @@
+"""Модельное время и статическое расписание доверенных систем."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from math import isfinite
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .core import World
+
+
+class Clock:
+    def __init__(self, physics_hz: int) -> None:
+        if type(physics_hz) is not int or physics_hz < 1:
+            raise ValueError("physics_hz должен быть положительным целым числом")
+        self._physics_hz = physics_hz
+        self._k = 0
+
+    @property
+    def physics_hz(self) -> int:
+        return self._physics_hz
+
+    @property
+    def k(self) -> int:
+        return self._k
+
+    @property
+    def time_s(self) -> float:
+        return self._k / self._physics_hz
+
+    def _advance(self) -> None:
+        self._k += 1
+
+
+class System(ABC):
+    frequency: int
+    priority: int | float = 100
+    scheduling = "strict"
+
+    def initialize(self, world: World) -> None:
+        """Подготовить систему после создания мира, до первого интервала."""
+        return None
+
+    @abstractmethod
+    def update(self, world: World, dt: float) -> None:
+        """Обработать границу. dt — секунды с прошлого вызова, вначале ноль."""
+
+    def shutdown(self, world: World) -> None:
+        """Освободить ресурсы успешно подготовленной системы."""
+        return None
+
+
+class _Task:
+    def __init__(self, registration_id: int, kind: type[System], hz: int) -> None:
+        if not isinstance(kind, type) or not issubclass(kind, System):
+            raise TypeError("В Module.systems ожидаются классы System")
+        frequency = getattr(kind, "frequency", hz)
+        if type(frequency) is not int or not 0 < frequency <= hz:
+            raise ValueError(f"{kind.__name__}: frequency должна быть целым числом от 1 до {hz}")
+        if kind.scheduling not in ("strict", "accumulator"):
+            raise ValueError(f"{kind.__name__}: неизвестный режим scheduling")
+        if kind.scheduling == "strict" and hz % frequency:
+            raise ValueError(f"{kind.__name__}: в режиме strict frequency должна делить {hz}")
+        priority = kind.priority
+        if type(priority) is not int and not (type(priority) is float and isfinite(priority)):
+            raise ValueError(f"{kind.__name__}: priority должен быть конечным числом")
+
+        self.registration_id = registration_id
+        self.priority = priority
+        self.frequency = frequency
+        self.period = hz // frequency if kind.scheduling == "strict" else None
+        self.system = kind()
+        self.last_k: int | None = None
+        self.accumulator = 0
+
+    def due(self, k: int, hz: int) -> bool:
+        if self.period is not None:
+            return k % self.period == 0
+        if k == 0:
+            return True
+        self.accumulator += self.frequency
+        if self.accumulator < hz:
+            return False
+        self.accumulator -= hz
+        return True
+
+
+class Scheduler:
+    def __init__(self, clock: Clock, systems: Sequence[type[System]]) -> None:
+        if not isinstance(systems, Sequence):
+            raise TypeError("Module.systems должна быть упорядоченной последовательностью")
+        self._clock = clock
+        self._tasks = [_Task(i, kind, clock.physics_hz) for i, kind in enumerate(systems)]
+        self._tasks.sort(key=lambda task: task.priority)
+
+    @contextmanager
+    def session(self, world: World) -> Iterator[None]:
+        initialized = []
+        failure = None
+        try:
+            for task in self._tasks:
+                task.system.initialize(world)
+                initialized.append(task.system)
+            yield
+        except BaseException as error:
+            failure = error
+
+        for system in reversed(initialized):
+            try:
+                system.shutdown(world)
+            except BaseException as error:
+                if failure is None:
+                    failure = error
+                else:
+                    failure.add_note(f"{type(system).__name__}.shutdown: {error!r}")
+        if failure is not None:
+            raise failure
+
+    def update(self, world: World) -> None:
+        k = self._clock.k
+        hz = self._clock.physics_hz
+        for task in self._tasks:
+            if task.due(k, hz):
+                dt = 0.0 if task.last_k is None else (k - task.last_k) / hz
+                task.system.update(world, dt)
+                task.last_k = k
+
+    def state(self) -> dict:
+        """Снять независимое состояние расписания без экземпляров систем."""
+        return {
+            "k": self._clock.k,
+            "physics_hz": self._clock.physics_hz,
+            "tasks": [
+                {
+                    "registration_id": task.registration_id,
+                    "priority": task.priority,
+                    "frequency": task.frequency,
+                    "scheduling": "strict" if task.period is not None else "accumulator",
+                    "last_k": task.last_k,
+                    "accumulator": task.accumulator,
+                }
+                for task in self._tasks
+            ],
+        }

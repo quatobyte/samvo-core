@@ -1,2 +1,42 @@
 # samvo
 A modular, scalable multi-agent simulation platform with a parallel computing core for modeling, visualization, and research of complex autonomous systems
+
+Samvo — фреймворк для разработки мультиагентных симуляций. **В M01** к созданию проекта и headless-запуску добавлены модельные часы и системы с независимыми частотами. Ядро управляет порядком вызовов и завершением систем. Параллельное исполнение программ, 3D и сохранение мира входят в план следующих вех.
+
+## Быстрый старт на Windows
+
+Проверенная среда — CPython 3.13 x64 и PowerShell. Команды запускаются из папки с `pyproject.toml`. Для новой копии репозитория один раз выполни `.\tools\bootstrap.ps1`. Скрипт создаёт локальную `.venv`, устанавливает пакет в редактируемом режиме и запускает проверки.
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+create scratch/my_project
+samvo check scratch/my_project
+samvo run scratch/my_project --headless
+```
+
+Без активации используй `.\.venv\Scripts\create.exe` и `.\.venv\Scripts\samvo.exe`. В любом новом рабочем каталоге доступна команда `create my_project` при активной среде. Повторный запуск в уже существующий каталог отклоняется. `scratch/` исключён из Git.
+
+За 200 шагов по 5 мс объект со скоростью 1 м/с сместится по X на 1 м с точностью вычислений float64. Вывод — JSON с `steps`, `time_s` и `entities`. Чтобы изменить скорость по расписанию, замени `scratch/my_project/module.py` [примером системы из SDK](docs/SDK.md#системы-и-время--m01) и повтори `samvo run scratch/my_project --headless`. Ожидается смещение на 1,5 м.
+
+`samvo check` читает YAML и проверяет пути без запуска кода. Расписание проверяется перед симуляцией в `run`. Команда исполняет Python-файл разработчика с правами текущего процесса. Запускай только доверенные проекты.
+
+## Работа с Codex
+
+Открой в Codex папку с этим README. [AGENTS.md](AGENTS.md) задаёт правила, [план разработки](docs/ROADMAP.md) указывает текущую задачу. Первая команда для продолжения работы
+
+> Выполни только M02 по prompts/M02.md. Сверь изменения с docs/DECISIONS.md, прогони проверки и обнови статус в docs/ROADMAP.md. Без коммита и push.
+
+```powershell
+.\tools\check.ps1
+```
+
+Скрипт проверяет зависимости, Ruff и тесты. Альтернатива на Linux или macOS после создания и активации venv — `python -m pip install -e ".[dev]"`, `python -m ruff check .`, `python -m ruff format --check .` и `python -m pytest -q`. Контрольная конфигурация версий для Windows хранится в [requirements-dev.lock](requirements-dev.lock).
+
+## Карта проекта
+
+- [Итоговая архитектура и диаграммы](docs/ARCHITECTURE.md)
+- [35 принятых решений](docs/DECISIONS.md)
+- [Цикл исполнения, данные и восстановление](docs/EXECUTION.md)
+- [Интерфейс разработчика и форматы](docs/SDK.md)
+- [План, зависимости и критерии приёмки](docs/ROADMAP.md)
+- [Лицензия MIT](LICENSE)

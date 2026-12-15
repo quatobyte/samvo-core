@@ -1,0 +1,6 @@
+name: __NAME__
+version: "0.1.0"
+core_api: 1
+entrypoint: module.py:Demo
+world: configs/world.yaml
+backend: kinematic
