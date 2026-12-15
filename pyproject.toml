@@ -22,7 +22,7 @@ samvo = "samvo.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-samvo = ["template/*", "template/configs/*"]
+samvo = ["template/*", "template/configs/*", "viewer/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

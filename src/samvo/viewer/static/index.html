@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Samvo · Просмотр</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 10 16 3 28 10 16 17 4 10M4 16 16 23 28 16M4 22 16 29 28 22"/></svg>
+    <strong>Samvo</strong><span id="name"></span><span id="mode"></span>
+    <label>Качество <select id="quality"><option value="high">Высокое</option><option value="low">Низкое</option></select></label>
+  </header>
+  <div id="errors" role="alert" hidden></div>
+  <main>
+    <section class="view">
+      <div class="tools">
+        <label><input id="sensors" type="checkbox">Сенсоры</label>
+        <label><input id="colliders" type="checkbox">Коллайдеры</label>
+        <label><input id="vectors" type="checkbox">Векторы</label>
+        <label><input id="trails" type="checkbox">Следы</label>
+        <button id="reset">Вся сцена</button>
+      </div>
+      <div class="stage">
+        <canvas aria-label="Сцена 3D"></canvas>
+        <div id="empty" hidden>Нет объектов с публичной позицией</div>
+        <div class="hint">Вращение — мышь · масштаб — колесо · сдвиг — правая кнопка</div>
+      </div>
+      <div class="transport">
+        <button id="play" class="primary" disabled>Пуск</button><button id="step" disabled>Шаг</button>
+        <select id="speed" aria-label="Скорость"><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <input type="range" id="seek" min="0" value="0" disabled aria-label="Кадр записи">
+        <output id="clock"></output>
+      </div>
+      <section class="journal">
+        <h2>Журнал <small id="logInfo"></small></h2>
+        <div id="logs"></div>
+      </section>
+    </section>
+    <aside>
+      <section>
+        <h2>Инспектор <small id="total"></small></h2>
+        <div class="picker"><select id="uid" aria-label="Выбрать UID"></select><button id="focus">В центр</button></div>
+        <dl id="fields"></dl>
+        <h3>Текущие действия</h3><div id="actions"></div>
+        <h3>Последний результат</h3><div id="result"></div>
+        <div id="sensorInfo"></div>
+      </section>
+      <section><h2>Профиль</h2><dl id="profile"></dl><small id="window"></small></section>
+      <section id="series" hidden>
+        <h2>Серия</h2><div id="status"></div>
+        <button id="start">Запустить / продолжить</button><div id="exports"></div>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

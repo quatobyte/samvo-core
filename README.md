@@ -77,11 +77,23 @@ samvo experiment scratch/my_project scratch/matrix.yaml --output scratch/series
 
 Две сессии одновременно, шесть запусков. Повтори последнюю команду после прерывания: завершённые строки не перезапускаются. В `scratch/series` находятся `manifest.json`, исходные `results.csv` и `results.json`, сводные `aggregates.csv` и `aggregates.json`. Ошибки и тайм-ауты учитываются отдельно от средних. [Пример 2 × 2 × 5, бюджет процессов и единицы измерения](docs/SDK.md#эксперименты-и-профиль--m10). Проверка вехи: `.\.venv\Scripts\python.exe -m pytest -q tests/test_experiments.py tests/test_profile.py tests/test_results.py`.
 
+## Сцена и отладка M11
+
+В браузере с WebGL 2, из активированной среды. Каждая команда открывает локальный просмотр до Ctrl+C:
+
+```powershell
+samvo view scratch/my_project
+samvo view scratch/run.svr --assets scratch/my_project
+samvo view scratch/my_project --matrix scratch/matrix.yaml --output scratch/view_series
+```
+
+Первая команда запускает доверенный модуль на паузе. Выбери UID, нажми «Шаг», включи векторы и следы. Вторая открывает запись M08 с перемоткой, без исполнения проекта. Третья использует матрицу M10: кнопка «Запустить / продолжить» выполняет серию и открывает экспорт CSV/JSON. `--no-browser` только печатает адрес для ручного открытия. [Пример с сенсором, действием, составной моделью и GLB](docs/SDK.md#сцена-и-инструменты--m11). Проверка вехи: `.\.venv\Scripts\python.exe -m pytest -q tests/test_visuals.py tests/test_viewer.py tests/test_project.py`.
+
 ## Работа с Codex
 
 Открой в Codex папку с этим README. [AGENTS.md](AGENTS.md) задаёт правила, [план разработки](docs/ROADMAP.md) указывает текущую задачу. Первая команда для продолжения работы
 
-> Выполни только M11 по prompts/M11.md. Сверь изменения с docs/DECISIONS.md, прогони проверки и обнови статус в docs/ROADMAP.md. Без коммита и push.
+> Выполни только M12 по prompts/M12.md. Сверь изменения с docs/DECISIONS.md, прогони проверки и обнови статус в docs/ROADMAP.md. Без коммита и push.
 
 ```powershell
 .\tools\check.ps1

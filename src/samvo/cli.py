@@ -38,6 +38,12 @@ def main() -> int:
     experiment.add_argument("directory", type=Path, help="Доверенный проект")
     experiment.add_argument("matrix", type=Path, help="Матрица YAML")
     experiment.add_argument("--output", type=Path, required=True, help="Каталог серии")
+    view = commands.add_parser("view", help="Открыть доверенный проект или запись в браузере")
+    view.add_argument("source", type=Path, help="Каталог проекта или файл реплея")
+    view.add_argument("--assets", type=Path, help="Каталог моделей для реплея")
+    view.add_argument("--matrix", type=Path, help="Матрица серии для проекта")
+    view.add_argument("--output", type=Path, help="Каталог результатов серии")
+    view.add_argument("--no-browser", action="store_true", help="Только вывести локальный адрес")
     run = commands.add_parser("run", help="Запустить доверенный локальный модуль")
     run.add_argument("directory", type=Path)
     run.add_argument("--headless", action="store_true", required=True, help="Без графики")
@@ -52,6 +58,10 @@ def main() -> int:
     run.add_argument("--until", type=int, help="Целевая граница вместо steps из YAML")
     args = parser.parse_args()
     try:
+        if args.command == "view":
+            from .viewer import serve
+
+            return serve(args.source, args.assets, args.matrix, args.output, not args.no_browser)
         if args.command == "experiment":
             rows = run_experiment(args.directory, args.matrix, args.output)
             counts = {s: sum(r["status"] == s for r in rows) for s in ("ok", "error", "timeout")}

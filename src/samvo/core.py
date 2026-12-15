@@ -21,7 +21,7 @@ from .entities import Agent, Batch, Entity, Pool
 from .events import EXTERNAL, MEASUREMENT, MESSAGE, Event, EventQueue
 from .profile import Profile
 from .programs import Program, Programs
-from .records.frames import Recording
+from .records.frames import FrameStream, Recording
 from .records.journal import Journal
 from .runtime import Runtime
 from .scheduling import Clock, Scheduler, System
@@ -407,7 +407,7 @@ class World:
 
 
 class Module(ABC):
-    models: Mapping[str, str] | None = None
+    models: Mapping[str, str | dict] | None = None
     controller_modes: Sequence[str] = ()
     systems: Sequence[type[System]] = ()
     entity_types: Sequence[type[Entity]] = ()
@@ -439,7 +439,7 @@ def simulate(
     entities: Sequence[dict] = (),
     communication: Communication = _DEFAULT_COMMUNICATION,
     journal: Journal | None = None,
-    replay: Path | None = None,
+    replay: Path | FrameStream | None = None,
     frame_hz: int | None = None,
     checkpoint: Path | None = None,
     checkpoint_every: int | None = None,
@@ -492,7 +492,11 @@ def simulate(
     dt = 1 / physics_hz
     commands = world._commands
     worker = commands.worker.session() if isinstance(commands, Programs) else nullcontext()
-    output = recording.session(world, module.models or {}) if recording else nullcontext()
+    output = (
+        recording.session(world, {} if module.models is None else module.models)
+        if recording
+        else nullcontext()
+    )
     if state is not None and (world.clock.k == steps or world._finished):
         if recording:
             with output:

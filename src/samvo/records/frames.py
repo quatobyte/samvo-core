@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..backends import Body2D, Body3D
+from ..entities import Agent
 from ..scheduling import Cadence
+from ..sensors import Contact, Distance, FieldOfView, Orientation, Position, Radius, Ray, Velocity
+from ..spatial import public_numeric
 from .replay import ReplayWriter
+from .visuals import parse_model
 
 if TYPE_CHECKING:
     from ..commands import Candidate
@@ -16,9 +22,12 @@ if TYPE_CHECKING:
     from ..events import Event
 
 
-def _scene(world: World, models: Mapping[str, str]) -> dict:
-    if models.keys() - world._types.keys():
-        raise ValueError("Модель указана для неизвестного типа сцены")
+def _scene(world: World, models: Mapping[str, str | dict]) -> dict:
+    if not isinstance(models, Mapping):
+        raise ValueError("models: требуется сопоставление имён типов и моделей")
+    for name in models:
+        if name not in world._types:
+            raise ValueError(f"Модель указана для неизвестного типа сцены: {name}")
     types = {}
     resources = {}
     for kind, pool in world._pools.items():
@@ -29,21 +38,62 @@ def _scene(world: World, models: Mapping[str, str]) -> dict:
             if field.visible
         }
         visual = None
-        if "position" in fields and fields["position"]["shape"] in ((2,), (3,)):
+        if public_numeric(pool, "position", (2,)) or public_numeric(pool, "position", (3,)):
             visual = {"primitive": "sphere", "resource": None}
         if name in models:
-            uri = models[name]
-            if visual is None or type(uri) is not str or not uri.strip():
-                raise ValueError(f"Для модели {name} нужны публичная позиция и путь к ресурсу")
-            resources[name] = {"uri": uri}
-            visual["resource"] = name
-        types[name] = {"fields": fields, "visual": visual}
+            if visual is None:
+                raise ValueError(f"Для модели {name} нужна публичная позиция в 2D или 3D")
+            model = models[name]
+            if type(model) is str:
+                if not model.strip():
+                    raise ValueError(f"models.{name}: пустой путь к ресурсу GLB")
+                resources[name] = {"uri": model}
+                visual["resource"] = name
+            else:
+                visual.update(parse_model(f"models.{name}", model))
+        collider = None
+        if world.capabilities.contacts == "stop" and issubclass(kind, (Body2D, Body3D)):
+            collider = "disk" if issubclass(kind, Body2D) else "sphere"
+        types[name] = {
+            "fields": fields,
+            "visual": visual,
+            "agent": issubclass(kind, Agent),
+            "collider": collider,
+        }
     return {
         "physics_hz": world.clock.physics_hz,
         "dimensions": world.capabilities.dimensions,
         "resources": resources,
         "types": types,
     }
+
+
+# Только параметры геометрии штатных сенсоров, без чтения авторских классов и измерений.
+_SENSOR_GEOMETRY = {
+    Position: (),
+    Velocity: (),
+    Orientation: (),
+    Contact: (),
+    Radius: ("radius",),
+    FieldOfView: ("radius", "angle"),
+    Ray: ("length",),
+    Distance: ("target_uid",),
+}
+
+
+def _sensors(world: World) -> list[dict]:
+    sensors = []
+    for uid, registrations in world._sensors._owners.items():
+        for name, entry in registrations.items():
+            kind = type(entry.sensor)
+            geometry = _SENSOR_GEOMETRY.get(kind)
+            if geometry is None:
+                continue
+            descriptor = {"uid": uid, "name": name, "kind": kind.__name__}
+            for key in geometry:
+                descriptor[key] = getattr(entry.sensor, key)
+            sensors.append(descriptor)
+    return sensors
 
 
 def _action(candidate: Candidate) -> dict:
@@ -58,8 +108,18 @@ def _action(candidate: Candidate) -> dict:
     }
 
 
+class FrameStream(ABC):
+    """Синхронный получатель тех же публичных границ, что и у реплея."""
+
+    scene: dict
+
+    @abstractmethod
+    def append(self, frame: dict | None, events, logs) -> None:
+        """Обработать порцию до возврата: списки событий переиспользуются."""
+
+
 class Recording:
-    def __init__(self, path: Path, hz: int, frequency: int | None, cursor: int):
+    def __init__(self, path: Path | FrameStream, hz: int, frequency: int | None, cursor: int):
         self.path = path
         self.cadence = Cadence(hz, frequency, "accumulator", "frame_hz")
         self.cursor = cursor
@@ -99,6 +159,7 @@ class Recording:
             "time_s": world.clock.time_s,
             "history_through": world.clock.k,
             "entities": entities,
+            "sensors": _sensors(world),
             "groups": groups,
             "actions": actions,
             "metrics": {
@@ -126,6 +187,10 @@ class Recording:
         # Держим только последнюю публичную проекцию, без памяти программ и backend.
         self.pending = None
         frame = self._frame(world)
+        if isinstance(self.path, FrameStream):
+            frame["finished"] = world._finished
+            if world._profile is not None:
+                frame["profile"] = world._profile._report(world)
         publish = self.cadence.due(k, world.clock.physics_hz) or final
         self.writer.append(
             frame if publish else None, self.events, world.journal.public_since(self.cursor)
@@ -162,9 +227,14 @@ class Recording:
         self.number += 1
 
     @contextmanager
-    def session(self, world: World, models: Mapping[str, str]) -> Iterator[None]:
+    def session(self, world: World, models: Mapping[str, str | dict]) -> Iterator[None]:
         self.scene = _scene(world, models)
-        with ReplayWriter(self.path, self.scene) as self.writer:
+        if isinstance(self.path, FrameStream):
+            self.path.scene = self.scene
+            output = nullcontext(self.path)
+        else:
+            output = ReplayWriter(self.path, self.scene)
+        with output as self.writer:
             try:
                 yield
             except BaseException:

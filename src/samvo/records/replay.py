@@ -6,9 +6,11 @@
 """
 
 import json
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterable
 from math import isfinite
+from operator import itemgetter
 from pathlib import Path
 from struct import Struct
 from typing import Self
@@ -228,9 +230,10 @@ class Replay:
             raise ReplayError("Шаг кадра не соответствует индексу реплея")
         return frame
 
-    def _history(self, index: list[tuple[int, int, int]], step: int) -> list[dict]:
+    def _history(self, index: list[tuple[int, int, int]], step: int, after: int) -> list[dict]:
         result = []
-        for at, offset, size in index:
+        for i in range(bisect_right(index, after, key=itemgetter(0)), len(index)):
+            at, offset, size = index[i]
             if at > step:
                 break
             batch = self._block(offset, size)
@@ -239,10 +242,10 @@ class Replay:
             result.extend(batch)
         return result
 
-    def events(self, step: int) -> list[dict]:
-        """События до указанного шага включительно."""
-        return self._history(self._events, step)
+    def events(self, step: int, *, after: int = -1) -> list[dict]:
+        """События за интервал (after, step]."""
+        return self._history(self._events, step, after)
 
-    def logs(self, step: int) -> list[dict]:
-        """Записи журнала до указанного шага включительно."""
-        return self._history(self._logs, step)
+    def logs(self, step: int, *, after: int = -1) -> list[dict]:
+        """Записи журнала за интервал (after, step]."""
+        return self._history(self._logs, step, after)
