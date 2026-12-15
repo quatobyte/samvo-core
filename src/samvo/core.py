@@ -18,12 +18,14 @@ from .communication import Communication, Groups
 from .entities import Agent, Batch, Entity, Pool
 from .events import EXTERNAL, MEASUREMENT, MESSAGE, EventQueue
 from .programs import Program, Programs
+from .runtime import Runtime
 from .scheduling import Clock, Scheduler, System
 from .sensors import Sensor, SensorSuite
 from .spatial import SpatialHash
 
 _POINT_WORLD = Capabilities(dimensions=3)
 _DEFAULT_COMMUNICATION = Communication()
+_DEFAULT_RUNTIME = Runtime()
 
 
 class _PointView(np.ndarray):
@@ -122,14 +124,16 @@ class World:
     def entities(self) -> tuple[Entity, ...]:
         return tuple(self._entities.values())
 
+    def _stream_seed(self, *keys: str | int) -> int:
+        data = json.dumps((self.seed, *keys), separators=(",", ":")).encode()
+        return int.from_bytes(blake2b(data, digest_size=16).digest(), "big")
+
     def rng_for(self, *keys: str | int) -> np.random.Generator:
         """Независимый поток с устойчивым ключом, без hash() процесса."""
         if not keys or any(type(key) not in (str, int) for key in keys):
             raise ValueError("Ключ RNG должен содержать строки или целые числа")
         if keys not in self._streams:
-            data = json.dumps((self.seed, *keys), separators=(",", ":")).encode()
-            seed = int.from_bytes(blake2b(data, digest_size=16).digest(), "big")
-            self._streams[keys] = np.random.default_rng(seed)
+            self._streams[keys] = np.random.default_rng(self._stream_seed(*keys))
         return self._streams[keys]
 
     def schedule(
@@ -287,11 +291,14 @@ class World:
         actions: Sequence[Action],
         programs: Sequence[Program],
         resolver: ConflictResolver | None = None,
+        runtime: Runtime = _DEFAULT_RUNTIME,
     ) -> None:
-        """Назначить встроенные доверенные фикстуры вместо источника M04."""
+        """Назначить программы и зафиксировать профиль до запуска воркеров."""
         if self._ready or self._commands is not None:
             raise RuntimeError("Конфигурация команд уже зафиксирована")
-        self._commands = Programs(self, actions, programs, self._controller_modes, resolver)
+        self._commands = Programs(
+            self, actions, programs, self._controller_modes, resolver, runtime
+        )
 
     @property
     def active_actions(self) -> tuple[Candidate, ...]:

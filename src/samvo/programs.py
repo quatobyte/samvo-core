@@ -1,16 +1,18 @@
-"""Назначения встроенных фикстур. Режимы и права определяет доверенный модуль."""
+"""Назначения программ. Режимы, участников и права определяет доверенный модуль."""
 
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ._compute import Commands
-from ._worker import Worker
+from ._workers import Workers
 from .commands import Action, Assignment, ConflictResolver
 from .entities import Entity
+from .runtime import Runtime
 
 if TYPE_CHECKING:
     from .core import World
@@ -19,9 +21,10 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class Program:
     mode: str
-    fixture: str
+    fixture: str | Path
     rights: Collection[str] | Mapping[int, Collection[str]]
     _: KW_ONLY
+    participant: str = "default"
     scope: int | type[Entity] | str | None = None
     priority: int = 100
     limit: int = 64
@@ -37,8 +40,9 @@ class Programs(Commands):
         programs: Sequence[Program],
         modes: frozenset[str],
         resolver: ConflictResolver | None,
+        runtime: Runtime,
     ) -> None:
-        self.worker = Worker()
+        self.worker = Workers(runtime, world.clock, world.communication)
         super().__init__(world, actions, (), self.worker, resolver)
         self._classes = defaultdict(list)
         self._next_id = 0
@@ -47,7 +51,7 @@ class Programs(Commands):
         for program in programs:
             if program.mode not in modes:
                 raise ValueError(f"Режим управления не разрешён: {program.mode}")
-            self.worker.check_fixture(program.mode, program.fixture)
+            self.worker.declare(program.participant, program.mode, program.fixture)
             scope = program.scope
             if program.mode == "agent":
                 if isinstance(program.rights, str | Mapping):
@@ -88,7 +92,8 @@ class Programs(Commands):
     def _bind(self, world: World, program: Program, uid: int | None) -> None:
         rights = program.rights if uid is None else {uid: program.rights}
         self.register(world, self._assignment(program, rights, uid))
-        self.worker.bindings[self._next_id] = (program.mode, program.fixture, uid)
+        seed = world._stream_seed("program", program.participant, uid or 0, self._next_id)
+        self.worker.bind(self._next_id, program, uid, seed)
         self._next_id += 1
 
     def add_agent(self, world: World, item: Entity) -> None:

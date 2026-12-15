@@ -9,6 +9,7 @@ from samvo.backends import Body3D, KinematicBackend
 from samvo.commands import Action, Arg
 from samvo.core import simulate
 from samvo.programs import Program
+from samvo.runtime import ProgramError
 from samvo.sensors import Contact
 
 
@@ -146,13 +147,16 @@ def test_overlap_does_not_authorize_another_controllers_target(scope, allowed):
     assert not scene.history and scene.world.clock.k == 0
 
 
-@pytest.mark.parametrize("rights, limit, error", [((), 1, "Нет прав"), (RECORD, 0, "лимит")])
-def test_core_checks_worker_commands_before_any_handler(rights, limit, error):
+@pytest.mark.parametrize(
+    "rights, limit, exception, error",
+    [((), 1, ValueError, "Нет прав"), (RECORD, 0, ProgramError, "лимит")],
+)
+def test_core_checks_worker_commands_before_any_handler(rights, limit, exception, error):
     scene = Scene(
         Program("agent", "Counter", RECORD, scope=1),
         Program("agent", "Counter", rights, scope=2, limit=limit),
     )
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(exception, match=error):
         scene.run()
     assert not scene.history and scene.world.clock.k == 0
 

@@ -405,6 +405,82 @@ class Demo(Module):
 
 [Фикстуры](../src/samvo/_fixtures.py) `Counter` и `GroupCounter` записывают номер активации через `record(int)`, `TeamSize` — число доступных адресатов. [Проверки](../tests/test_programs.py) используют также диагностические фикстуры `Probe`, `Publisher`, `Recorder`, `Failing` и `Trespass`. Это закрытый набор, а не точка подключения новых программ. Исключение в обработчике останавливает всю сессию до Commit, даже если сосед уже подготовил пакет.
 
+## Участники и бюджеты · M07
+
+В проекте шаблона создай рядом с `module.py` файл `behavior.py`. Используй только **проверенный тобой код**:
+
+```python
+from samvo.player import AgentController
+
+
+class Behavior(AgentController):
+    def on_start(self):
+        self.counter = 0
+
+    def on_tick(self):
+        self.counter += 1
+        self.command(self.uid, "record", self.counter)
+```
+
+Замени `module.py`, сохрани YAML шаблона:
+
+```python
+from pathlib import Path
+
+from samvo import Agent, Module
+from samvo.commands import Action, Arg
+from samvo.programs import Program
+from samvo.runtime import Runtime
+
+
+class Meter(Agent):
+    value: int = 0
+
+
+def record(draft, uid, value):
+    draft.set(uid, value=value)
+
+
+class Demo(Module):
+    controller_modes = ("agent",)
+
+    def setup(self, world):
+        world.spawn(Meter)
+        world.spawn(Meter)
+        source = Path(__file__).with_name("behavior.py")
+        world.configure_programs(
+            actions=[Action("record", "display", record, (Arg(int),))],
+            programs=[
+                Program("agent", source, ("record",), participant="red", scope=Meter, frequency=2)
+            ],
+            runtime=Runtime(trust="trusted", workers=2),
+        )
+```
+
+Выполни `samvo check my_project` и `samvo run my_project --headless`. Оба счётчика равны 2. При `workers=1` результат тот же. Статический `check` не запускает модуль и не проверяет код программ.
+
+### Профиль доверия
+
+- `Runtime()` использует `trust="builtin"`: только имена встроенных фикстур M06. Проект и его `module.py` всегда доверенные.
+- `trust="trusted"` дополнительно принимает `pathlib.Path` к одному проверенному файлу `.py` вместо имени фикстуры. В каждом назначении воркер отдельно загружает класс `Behavior`. Разрешён импорт `from samvo.player import AgentController` либо соответствующего `GroupController` или `TeamController`. Другие модули, общие хранилища, изменение SDK, создание потоков и процессов, доступ к ОС и обход API не входят в контракт. Раздельные пространства имён и ограничение импорта **не песочница**: код Python выполняется с правами текущего пользователя.
+- `trust="untrusted"` отклоняется до запуска процессов на всех ОС. Проверенного механизма изоляции для присланного кода нет. Не подменяй этот профиль на `trusted`.
+- Профили `builtin` и `trusted` требуют CPython на Windows или Linux с доступным `/proc`. Локально проверена Windows x64, CPython 3.13. На других ОС или интерпретаторах `configure_programs` отклоняется; сценарии без программ не требуют такого окружения.
+
+### Размещение и лимиты
+
+`participant` — непустая строка, по умолчанию `"default"`. Для каждого участника выделяется собственный пул из `workers` процессов (по умолчанию 1). Назначения распределяются по кругу в порядке регистрации внутри участника, без миграции. Для разных участников укажи разные имена. Имя не расширяет права. Для повторяемости используй `self.rng` — отдельный генератор NumPy по seed мира, участнику, UID владельца и ID назначения. Число воркеров в ключ не входит.
+
+| Параметр | По умолчанию | Область |
+|---|---:|---|
+| `Runtime.instructions` | 100 000 | Инструкции CPython в исходнике программы суммарно на `on_start`, события, вложенные вызовы и `on_tick` одной активации |
+| `Runtime.timeout_s` | 2 | Секунды реального времени на обмен одной активации, включая первую загрузку, без старта `spawn` |
+| `Runtime.memory_bytes` | 536 870 912 | Пиковая резидентная память всего процесса, включая интерпретатор и все его назначения |
+| `Program.limit` | 64 | Команды одного назначения за активацию |
+| `Communication.limit` | 64 | Отправки за активацию до размножения по адресатам |
+| `Communication.max_bytes` | 1024 | Байты одного сообщения |
+
+Параметры `Runtime` положительны, для числа команд, отправок и байтов сообщения разрешён ноль. Нативная работа не измеряется в инструкциях Python. Память и время контролируются извне, это аварийная остановка, а не аппаратная квота. Бюджет процесса подбирай с учётом числа его экземпляров. При превышении `samvo.runtime.ProgramError` содержит `reason` (`instructions`, `timeout_s`, `memory_bytes`, `commands`, `messages`, `message_bytes`), `participant`, индекс `worker` внутри пула и `step` — последнюю завершённую границу. Программа не возобновляется, останавливается весь запуск. [Проверки M07](../tests/test_runtime.py).
+
 ## Целевой SDK · проект интерфейса
 
 Договорённости [01–35](DECISIONS.md) задают семантику. Имена ещё не реализованных методов, схем и декораторов ниже — ориентир для Codex. После каждой вехи перемещать подтверждённые примеры в верхний раздел вместе с запускаемыми тестами.

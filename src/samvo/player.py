@@ -2,15 +2,27 @@
 
 from abc import ABC, abstractmethod
 
+from numpy.random import Generator
+
 from .commands import ActionResult, Intent, Observation, Packet, Value
-from .communication import Message, Send
+from .communication import Communication, Message, Send
+from .runtime import _Exceeded
 from .sensors import Measurement
 
 
 class _Controller(ABC):
     observation: Observation
+    rng: Generator
+    _command_limit: int
+    _communication: Communication
+
+    def _check(self, reason: str, limit: int, actual: int) -> None:
+        if actual > limit:
+            self._failure = _Exceeded(reason, limit, actual)
+            raise self._failure
 
     def command(self, uid: int, name: str, *args: Value) -> None:
+        self._check("commands", self._command_limit, len(self._intents) + 1)
         self._intents.append(Intent(uid, name, args, len(self._intents)))
 
     @abstractmethod
@@ -24,6 +36,7 @@ class _Controller(ABC):
 
     def _activate(self, observation: Observation, *, first: bool) -> Packet:
         self.observation = observation
+        self._failure: _Exceeded | None = None
         self._intents: list[Intent] = []
         self._messages: list[Send] = []
         if first:
@@ -39,6 +52,8 @@ class _Controller(ABC):
                     for reading in event.readings:
                         self._handle("on_collision", reading)
         self.on_tick()
+        if self._failure is not None:
+            raise self._failure
         return Packet(observation.header, tuple(self._intents), messages=tuple(self._messages))
 
 
@@ -48,6 +63,8 @@ class AgentController(_Controller):
         return self.observation.targets[0].uid
 
     def send(self, mode: str, payload: bytes, **address) -> None:
+        self._check("messages", self._communication.limit, len(self._messages) + 1)
+        self._check("message_bytes", self._communication.max_bytes, len(payload))
         self._messages.append(Send(mode, payload, len(self._messages), **address))
 
 

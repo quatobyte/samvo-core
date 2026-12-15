@@ -54,6 +54,17 @@ def test_sdk_spawn_programs_example(project):
     assert json.loads(run.stdout)["entities"] == [{"uid": 1, "value": 2}, {"uid": 2, "value": 200}]
 
 
+def test_sdk_trusted_workers_example(project):
+    sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
+    section = sdk.read_text(encoding="utf-8").split("## Участники и бюджеты", 1)[1]
+    blocks = section.split("```python\n")[1:3]
+    for name, block in zip(("behavior.py", "module.py"), blocks, strict=True):
+        (project / name).write_text(block.split("```", 1)[0], encoding="utf-8")
+    run = invoke("run", project, "--headless")
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["entities"] == [{"uid": 1, "value": 2}, {"uid": 2, "value": 2}]
+
+
 def test_sdk_delayed_message_example(project):
     sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
     section = sdk.read_text(encoding="utf-8").split("## Сенсоры и связь", 1)[1]
