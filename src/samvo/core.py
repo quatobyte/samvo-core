@@ -2,16 +2,30 @@
 
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from weakref import WeakValueDictionary
 
 import numpy as np
 from numpy.typing import NDArray
 
+from ._compute import Commands
 from .backends import Capabilities, ModelEntity, SimulationBackend
+from .commands import Action, ActionResult, Assignment, Candidate, ConflictResolver, Source
 from .entities import Agent, Batch, Entity, Pool
 from .scheduling import Clock, Scheduler, System
 
 _POINT_WORLD = Capabilities(dimensions=3)
+
+
+class _PointView(np.ndarray):
+    """NumPy не отзывает запись у старых срезов при блокировке исходного массива."""
+
+    def __array_finalize__(self, source) -> None:
+        views = getattr(source, "_views", None)
+        if views is not None and self.base is not None and np.shares_memory(self, source):
+            self._views = views
+            views[id(self)] = self
 
 
 class World:
@@ -46,6 +60,9 @@ class World:
         self._births: list[tuple[Entity, dict]] = []
         self._deaths: dict[int, Entity] = {}
         self._ready = False
+        self._commands: Commands | None = None
+        self._computing = False
+        self._point_views = WeakValueDictionary()
         if capabilities.dimensions == 3:
             self._register(Entity)
         if capabilities.model is not None:
@@ -89,10 +106,19 @@ class World:
             raise AttributeError("Точки Entity доступны только в трёхмерном мире")
         return self._pools[Entity]
 
+    def _point_view(self, name: str) -> NDArray[np.float64]:
+        pool = self._points()
+        data = pool.columns[name][: len(pool.items)]
+        if self._computing or (self._ready and self._commands is None):
+            return data
+        view = data.view(_PointView)
+        view._views = self._point_views
+        self._point_views[id(view)] = view
+        return view
+
     @property
     def position(self) -> NDArray[np.float64]:
-        pool = self._points()
-        return pool.columns["position"][: len(pool.items)]
+        return self._point_view("position")
 
     @position.setter
     def position(self, value: NDArray[np.float64]) -> None:
@@ -100,8 +126,7 @@ class World:
 
     @property
     def velocity(self) -> NDArray[np.float64]:
-        pool = self._points()
-        return pool.columns["velocity"][: len(pool.items)]
+        return self._point_view("velocity")
 
     @velocity.setter
     def velocity(self, value: NDArray[np.float64]) -> None:
@@ -121,6 +146,8 @@ class World:
             raise OverflowError(f"Превышен предел max_entities={self._limit}")
 
     def spawn(self, kind: type[Entity], /, **values: object) -> Entity:
+        if self._computing:
+            raise RuntimeError("Нельзя менять состав мира во время Compute")
         if not self._ready:
             self._register(kind)
         elif kind not in self._pools:
@@ -144,6 +171,8 @@ class World:
         return item
 
     def destroy(self, uid: int) -> None:
+        if self._computing:
+            raise RuntimeError("Нельзя менять состав мира во время Compute")
         item = self.get(uid)
         if self._ready:
             self._deaths[uid] = item
@@ -151,12 +180,60 @@ class World:
             item._pool.remove(uid)
             del self._entities[uid]
 
+    def configure_commands(
+        self,
+        *,
+        actions: Sequence[Action],
+        assignments: Sequence[Assignment],
+        source: Source,
+        resolver: ConflictResolver | None = None,
+    ) -> None:
+        """Подключить доверенный тестовый источник один раз в setup."""
+        if self._ready or self._commands is not None:
+            raise RuntimeError("Конфигурация команд уже зафиксирована")
+        self._commands = Commands(self, actions, assignments, source, resolver)
+
+    @property
+    def active_actions(self) -> tuple[Candidate, ...]:
+        return tuple(self._commands.active.values()) if self._commands else ()
+
+    @property
+    def action_results(self) -> tuple[ActionResult, ...]:
+        return self._commands.results if self._commands else ()
+
+    @contextmanager
+    def _snapshot(self) -> Iterator[None]:
+        arrays = [column for pool in self._pools.values() for column in pool.columns.values()]
+        arrays.extend(view for view in self._point_views.values() if view.flags.writeable)
+        self._computing = True
+        try:
+            for array in arrays:
+                array.flags.writeable = False
+            yield
+        finally:
+            self._computing = False
+            for array in arrays:
+                array.flags.writeable = True
+
     def prepare(self) -> None:
         if self._ready:
             raise RuntimeError("Мир уже подготовлен")
         self._ready = True
 
     def _commit(self) -> None:
+        try:
+            if self._commands is None:
+                self._commit_structure()
+            else:
+                with self._snapshot():
+                    plan = self._commands.plan(self)
+                self._commit_structure()
+                self._commands.publish(self, plan)
+        finally:
+            self._deaths.clear()
+            self._births.clear()
+
+    def _commit_structure(self) -> None:
         if not self._births and not self._deaths:
             return
         self._check_size(len(self._entities) + len(self._births) - len(self._deaths))
@@ -170,8 +247,6 @@ class World:
         for item, values in self._births:
             item._pool.add(item, values)
             self._entities[item.uid] = item
-        self._deaths.clear()
-        self._births.clear()
 
 
 class Module(ABC):
