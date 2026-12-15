@@ -44,6 +44,20 @@ def test_installed_create_and_headless(tmp_path):
     assert invoke("run", path, "--headless").stdout == run.stdout
 
 
+def test_template_checkpoint_cli(project):
+    points = project / "save points"
+    args = ("run", project, "--headless")
+    saved = invoke(*args, "--checkpoint", points, "--until", "100")
+    assert saved.returncode == 0, saved.stderr
+    assert json.loads(saved.stdout)["entities"][0]["position"][0] == pytest.approx(0.5)
+    resumed = invoke(*args, "--restore", points)
+    assert resumed.returncode == 0, resumed.stderr
+    assert resumed.stdout == invoke(*args).stdout
+    assert invoke(*args, "--checkpoint-every", "10").returncode != 0
+    assert invoke(*args, "--checkpoint", points, "--checkpoint-every", "0").returncode != 0
+    assert invoke(*args, "--until", "-1").returncode != 0
+
+
 def test_headless_log_and_replay_options(project):
     path = project / "run log.jsonl"
     archive = project / "run frames.svr"

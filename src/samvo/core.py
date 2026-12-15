@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 
 from ._compute import Commands
 from .backends import Capabilities, ModelEntity, SimulationBackend
+from .checkpoint import CheckpointError, Checkpoints
 from .commands import Action, ActionResult, Assignment, Candidate, ConflictResolver, Source, Target
 from .communication import Communication, Groups
 from .entities import Agent, Batch, Entity, Pool
@@ -54,13 +55,14 @@ class World:
         communication: Communication = _DEFAULT_COMMUNICATION,
         controller_modes: Sequence[str] = (),
         journal: Journal | None = None,
+        _restore: bool = False,
     ) -> None:
         self.clock = Clock(physics_hz)
         self.journal = Journal() if journal is None else journal
         self._phase = "setup"
         self._recording: Recording | None = None
         self._finished = False
-        self.scheduler = Scheduler(self.clock, systems)
+        self.scheduler = Scheduler(self.clock, systems, restore=_restore)
         if type(seed) is not int or seed < 0:
             raise ValueError("seed должен быть неотрицательным целым числом")
         if max_entities is not None and (type(max_entities) is not int or max_entities < 1):
@@ -432,8 +434,17 @@ def simulate(
     journal: Journal | None = None,
     replay: Path | None = None,
     frame_hz: int | None = None,
+    checkpoint: Path | None = None,
+    checkpoint_every: int | None = None,
+    restore: Path | None = None,
 ) -> dict:
     backend.validate_step(physics_hz)
+    if checkpoint_every is not None and (
+        checkpoint is None or type(checkpoint_every) is not int or checkpoint_every < 1
+    ):
+        raise CheckpointError("checkpoint_every требует checkpoint и положительный интервал")
+    if type(steps) is not int or steps < 0:
+        raise ValueError("steps должен быть неотрицательным целым числом")
     if replay is None and frame_hz is not None:
         raise ValueError("Для frame_hz требуется replay")
     world = World(
@@ -446,24 +457,54 @@ def simulate(
         communication=communication,
         controller_modes=module.controller_modes,
         journal=journal,
+        _restore=restore is not None,
     )
+    checkpoints = None
+    if checkpoint is not None or restore is not None:
+        checkpoints = Checkpoints(
+            world, module, backend, entities, checkpoint, restore, checkpoint_every
+        )
     recording = None
     if replay is not None:
         recording = Recording(replay, physics_hz, frame_hz, world.journal.cursor)
         world._recording = recording
-    world.log("Запуск", source="core", public=True)
-    world._load(entities)
-    module.setup(world)
-    world.prepare()
+    state = None
+    if restore is not None:
+        state = checkpoints.restore(world, restore, steps)
+    else:
+        world.log("Запуск", source="core", public=True)
+        world._load(entities)
+        module.setup(world)
+        world.prepare()
     dt = 1 / physics_hz
     commands = world._commands
     worker = commands.worker.session() if isinstance(commands, Programs) else nullcontext()
     output = recording.session(world, module.models or {}) if recording else nullcontext()
-    world._phase = "initialize"
-    with output, backend.session(world), world.scheduler.session(world), worker:
+    if state is not None and (world.clock.k == steps or world._finished):
         if recording:
-            recording.boundary(world)
-        for _ in range(steps):
+            with output:
+                recording.resume(world, state["recording"], final=True)
+        return _outcome(world)
+
+    world._phase = "initialize"
+    with (
+        output,
+        backend.session(world, state=state["backend"] if state else None),
+        world.scheduler.session(world, restore=state is not None),
+        worker,
+    ):
+        if state is not None:
+            if isinstance(commands, Programs):
+                commands.worker.import_state(state["commands"]["workers"])
+            if recording:
+                recording.resume(world, state["recording"], final=False)
+            del state
+        else:
+            if recording:
+                recording.boundary(world)
+            if checkpoints:
+                checkpoints.boundary(world, steps == 0 or world._finished)
+        for _ in range(world.clock.k, steps):
             if world._finished:
                 break
             world._phase = "external"
@@ -478,10 +519,18 @@ def simulate(
             world._phase = "physics"
             backend.step(world, dt)
             world.clock._advance()
-            if recording:
-                recording.boundary(world, final=world.clock.k == steps or world._finished)
+            if recording or checkpoints:
+                final = world.clock.k == steps or world._finished
+                if recording:
+                    recording.boundary(world, final=final)
+                if checkpoints:
+                    checkpoints.boundary(world, final)
         world._phase = "finish"
         world.log("Завершение", source="core", public=True)
+    return _outcome(world)
+
+
+def _outcome(world: World) -> dict:
     return {
         "steps": world.clock.k,
         "time_s": world.clock.time_s,

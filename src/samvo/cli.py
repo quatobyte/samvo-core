@@ -8,6 +8,7 @@ from runpy import run_path
 
 import yaml
 
+from .checkpoint import CheckpointError
 from .core import Module, simulate
 from .project import inspect_project, scaffold
 from .records.journal import LEVELS, Journal
@@ -39,6 +40,10 @@ def main() -> int:
     run.add_argument("--log-level", choices=LEVELS, default="TRACE", help="Минимальный уровень")
     run.add_argument("--replay", type=Path, help="Записать публичный реплей")
     run.add_argument("--frame-hz", type=int, help="Частота кадров реплея в Гц")
+    run.add_argument("--checkpoint", type=Path, help="Каталог полных точек")
+    run.add_argument("--checkpoint-every", type=int, help="Интервал сохранения в шагах")
+    run.add_argument("--restore", type=Path, help="Восстановить из каталога точек")
+    run.add_argument("--until", type=int, help="Целевая граница вместо steps из YAML")
     args = parser.parse_args()
     try:
         spec = inspect_project(args.directory)
@@ -53,6 +58,10 @@ def main() -> int:
         parser.error("--frame-hz требует --replay и частоту от 1 до physics_hz")
     if args.log and args.replay and args.log.resolve() == args.replay.resolve():
         parser.error("Журнал и реплей требуют разных файлов")
+    if args.until is not None and args.until < 0:
+        parser.error("--until требует неотрицательный номер шага")
+    if args.checkpoint_every is not None and (args.checkpoint is None or args.checkpoint_every < 1):
+        parser.error("--checkpoint-every требует --checkpoint и положительный интервал")
     namespace = run_path(str(spec.entry))
     module = namespace.get(spec.classname)
     if not isinstance(module, type) or not issubclass(module, Module):
@@ -63,14 +72,19 @@ def main() -> int:
                 module(),
                 spec.backend,
                 physics_hz=spec.physics_hz,
-                steps=spec.steps,
+                steps=spec.steps if args.until is None else args.until,
                 seed=spec.seed,
                 entities=spec.entities,
                 communication=spec.communication,
                 journal=Journal(stream=stream, min_level=args.log_level),
                 replay=args.replay,
                 frame_hz=args.frame_hz,
+                checkpoint=args.checkpoint,
+                checkpoint_every=args.checkpoint_every,
+                restore=args.restore,
             )
+    except CheckpointError as error:
+        parser.error(str(error))
     except FileExistsError as error:
         parser.error(f"Файл уже существует — {error.filename}")
     print(json.dumps(outcome, allow_nan=False))

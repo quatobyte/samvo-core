@@ -84,7 +84,7 @@ class Cadence:
 
 
 class _Task(Cadence):
-    def __init__(self, registration_id: int, kind: type[System], hz: int) -> None:
+    def __init__(self, registration_id: int, kind: type[System], hz: int, restore: bool) -> None:
         if not isinstance(kind, type) or not issubclass(kind, System):
             raise TypeError("В Module.systems ожидаются классы System")
         super().__init__(hz, getattr(kind, "frequency", hz), kind.scheduling, kind.__name__)
@@ -93,20 +93,20 @@ class _Task(Cadence):
             raise ValueError(f"{kind.__name__}: priority должен быть конечным числом")
         self.registration_id = registration_id
         self.priority = priority
-        self.system = kind()
+        self.system = object.__new__(kind) if restore else kind()
         self.last_k: int | None = None
 
 
 class Scheduler:
-    def __init__(self, clock: Clock, systems: Sequence[type[System]]) -> None:
+    def __init__(self, clock: Clock, systems: Sequence[type[System]], *, restore=False) -> None:
         if not isinstance(systems, Sequence):
             raise TypeError("Module.systems должна быть упорядоченной последовательностью")
         self._clock = clock
-        self._tasks = [_Task(i, kind, clock.physics_hz) for i, kind in enumerate(systems)]
+        self._tasks = [_Task(i, kind, clock.physics_hz, restore) for i, kind in enumerate(systems)]
         self._tasks.sort(key=lambda task: task.priority)
 
     @contextmanager
-    def session(self, world: World) -> Iterator[None]:
+    def session(self, world: World, *, restore: bool = False) -> Iterator[None]:
         initialized = []
         failure = None
         try:
@@ -115,7 +115,8 @@ class Scheduler:
                 task.system.log = world._logger(
                     f"{type(task.system).__name__}:{task.registration_id}"
                 )
-                task.system.initialize(world)
+                if not restore:
+                    task.system.initialize(world)
                 initialized.append(task.system)
             yield
         except BaseException as error:

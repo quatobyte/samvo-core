@@ -9,18 +9,22 @@ import sys
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
+from hashlib import sha256
 from multiprocessing.connection import Connection
 from pathlib import Path
 from types import SimpleNamespace
 
 from numpy.random import default_rng
 
+from . import _values
+from ._program_state import ProgramState
 from .commands import Header, Intent, Observation, Packet
 from .communication import Communication, Send
 from .player import AgentController, GroupController, TeamController, _Controller
 from .records.capture import Capture
 from .runtime import _Exceeded
 
+STATE_LIMIT = 1024**2
 CONTROLLERS = {
     "agent": (AgentController, {"Counter", "Probe", "Publisher", "Recorder", "Failing"}),
     "group": (GroupController, {"GroupCounter", "Trespass"}),
@@ -37,6 +41,13 @@ class Binding:
     seed: int
     group: str | None
     public_logs: bool
+    digest: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class StateRequest:
+    key: int
+    restore: bytes | None
 
 
 def _encode(packet: Packet) -> tuple:
@@ -66,7 +77,9 @@ def decode(data: list) -> Packet:
     )
 
 
-def _load(binding: Binding, communication: Communication) -> _Controller:
+def _load(
+    binding: Binding, communication: Communication, state: dict | None = None
+) -> ProgramState:
     base = CONTROLLERS[binding.mode][0]
     source = binding.source
     if isinstance(source, Path):
@@ -84,17 +97,26 @@ def _load(binding: Binding, communication: Communication) -> _Controller:
             "__name__": "__program__",
             "__builtins__": dict(vars(builtins), __import__=import_player),
         }
-        exec(compile(source.read_bytes(), str(source), "exec", dont_inherit=True), namespace)
+        data = source.read_bytes()
+        if sha256(data).hexdigest() != binding.digest:
+            raise ValueError(f"Изменён код программы: {source}")
+        exec(compile(data, str(source), "exec", dont_inherit=True), namespace)
         kind = namespace["Behavior"]
     else:
-        kind = runpy.run_module("samvo._fixtures")[source]
+        namespace = runpy.run_module("samvo._fixtures")
+        kind = namespace[source]
     if not issubclass(kind, base):
         raise TypeError(f"Неверный тип контроллера {source}")
-    instance = kind()
-    instance.rng = default_rng(binding.seed)
-    instance._command_limit = binding.limit
-    instance._communication = communication
-    return instance
+    program = ProgramState(namespace, kind, base, fixture=isinstance(source, str))
+    instance = kind() if state is None else object.__new__(kind)
+    program.instance = instance
+    assign = setattr if state is None else object.__setattr__
+    assign(instance, "rng", default_rng(binding.seed))
+    assign(instance, "_command_limit", binding.limit)
+    assign(instance, "_communication", communication)
+    if state is not None:
+        program.restore(state)
+    return program
 
 
 def _activate(instance: _Controller, obs: Observation, first: bool, limit: int) -> Packet:
@@ -127,13 +149,31 @@ def _activate(instance: _Controller, obs: Observation, first: bool, limit: int) 
     return packet
 
 
+def _checkpoint(
+    instances: dict[int, ProgramState],
+    request: StateRequest,
+    binding: Binding,
+    communication: Communication,
+) -> bytes:
+    key = request.key
+    state = None
+    if request.restore is not None:
+        saved = _values.loads(request.restore)
+        if type(saved) is not dict or key in instances:
+            raise ValueError(f"Неверное состояние назначения {key}")
+        instances[key] = _load(binding, communication, saved)
+    elif key in instances:
+        state = instances[key].export()
+    return _values.dumps((key, state), max_bytes=STATE_LIMIT)
+
+
 def serve(pipe: Connection, instructions: int, communication: Communication) -> None:
     instances = {}
     with pipe:
         pipe.send_bytes(b"ready")
         while True:
             try:
-                # Только доверенная сессия отправляет Observation и идентификаторы.
+                # Только доверенная сессия отправляет запросы и идентификаторы.
                 removed, binding, observation = pipe.recv()
             except EOFError:
                 return
@@ -143,13 +183,22 @@ def serve(pipe: Connection, instructions: int, communication: Communication) -> 
                 pipe.send_bytes(b"null")
                 continue
             output = Capture()
+            if isinstance(observation, StateRequest):
+                try:
+                    with redirect_stdout(output.stdout), redirect_stderr(output.stderr):
+                        data = _checkpoint(instances, observation, binding, communication)
+                except BaseException as exc:
+                    detail = traceback.format_exc()[-65536:].encode("utf-8", "backslashreplace")
+                    data = _values.dumps((None, (type(exc).__name__, detail.decode())))
+                pipe.send_bytes(data)
+                continue
             try:
                 with redirect_stdout(output.stdout), redirect_stderr(output.stderr):
                     key = observation.header.assignment_id
                     first = key not in instances
                     if first:
                         instances[key] = _load(binding, communication)
-                    instance = instances[key]
+                    instance = instances[key].instance
                     instance._output = output
                     packet = _activate(instance, observation, first, instructions)
                     del instance._output

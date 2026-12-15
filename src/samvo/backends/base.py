@@ -56,9 +56,25 @@ class SimulationBackend(ABC):
         """Освободить ресурсы после завершения систем."""
         return None
 
+    def checkpoint_config(self) -> dict:
+        """Неизменяемые параметры адаптера. Поддержку объявляет конкретный класс."""
+        raise ValueError(f"{type(self).__name__}: backend не поддерживает checkpoint")
+
+    def export_state(self, world: World) -> dict:
+        """Дополнительная память адаптера, если она не входит в поля мира."""
+        return {}
+
+    def import_state(self, world: World, state: dict) -> None:
+        """Восстановить адаптер вместо initialize."""
+        if state:
+            raise ValueError("Backend не поддерживает это состояние")
+
     @contextmanager
-    def session(self, world: World) -> Iterator[None]:
-        self.initialize(world)
+    def session(self, world: World, *, state: dict | None = None) -> Iterator[None]:
+        if state is None:
+            self.initialize(world)
+        else:
+            self.import_state(world, state)
         try:
             yield
         except BaseException as failure:

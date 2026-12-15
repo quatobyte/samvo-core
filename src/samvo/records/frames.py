@@ -137,6 +137,30 @@ class Recording:
         else:
             self.pending = frame
 
+    def export_state(self) -> dict:
+        return {
+            "frequency": self.cadence.frequency,
+            "accumulator": self.cadence.accumulator,
+            "number": self.number,
+            "published": self.pending is None,
+            "event_count": self.event_count,
+        }
+
+    def resume(self, world: World, state: dict | None, *, final: bool) -> None:
+        """Открыть новый сегмент без повторной доставки событий и логов границы K."""
+        self.cursor = world.journal.cursor
+        self.cadence.accumulator = world.clock.k * self.cadence.frequency % world.clock.physics_hz
+        if state is not None:
+            self.event_count = state["event_count"]
+            if self.cadence.frequency == state["frequency"]:
+                self.cadence.accumulator = state["accumulator"]
+                self.number = state["number"] - int(state["published"])
+                if not state["published"] and not final:
+                    self.pending = self._frame(world)
+                    return
+        self.writer.append(self._frame(world), (), ())
+        self.number += 1
+
     @contextmanager
     def session(self, world: World, models: Mapping[str, str]) -> Iterator[None]:
         self.scene = _scene(world, models)

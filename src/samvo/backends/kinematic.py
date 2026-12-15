@@ -148,6 +148,14 @@ class KinematicBackend(SimulationBackend):
                 raise ValueError("bounds: нижняя граница должна быть меньше верхней")
             self.bounds = lower, upper
 
+    def checkpoint_config(self) -> dict:
+        return {
+            "dimensions": self.capabilities.dimensions,
+            "contacts": self.capabilities.contacts,
+            "bounds": None if self.bounds is None else [row.tolist() for row in self.bounds],
+            **{name: getattr(self, name) for name in _LIMITS},
+        }
+
     def _confine(self, position, velocity, radius) -> None:
         lower, upper = self.bounds
         low, high = lower + radius, upper - radius

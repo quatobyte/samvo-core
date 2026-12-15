@@ -31,6 +31,9 @@ class NodeBackend(SimulationBackend):
             raise ValueError("nodes: transitions должен содержать индексы узлов таблицы")
         self._targets = np.asarray(targets, dtype=np.intp)
 
+    def checkpoint_config(self) -> dict:
+        return {"physics_hz": self.capabilities.physics_hz, "transitions": self._targets.tolist()}
+
     def _validate(self, nodes: np.ndarray) -> None:
         if nodes.size and nodes.max() >= len(self._targets):
             raise ValueError("nodes: неизвестный узел node")
