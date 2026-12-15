@@ -15,11 +15,17 @@ from samvo.project import scaffold
 
 
 @pytest.fixture
-def project(tmp_path):
+def template(tmp_path):
     root = tmp_path / "space in path" / "project"
     scaffold(root)
-    (root / "configs/world.yaml").write_text("physics_hz: 4\nsteps: 4\n", encoding="utf-8")
     return root, tmp_path / "inputs.yaml", tmp_path / "run results"
+
+
+@pytest.fixture
+def project(template):
+    root, _, _ = template
+    (root / "configs/world.yaml").write_text("physics_hz: 4\nsteps: 4\n", encoding="utf-8")
+    return template
 
 
 def _json(path):
@@ -32,8 +38,8 @@ def _cli(*args):
     )
 
 
-def test_sdk_matrix_order_assignments_and_resume(project):
-    root, matrix, output = project
+def test_sdk_matrix_order_assignments_and_resume(template):
+    root, matrix, output = template
     sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
     section = sdk.read_text(encoding="utf-8").split("## Эксперименты и профиль", 1)[1]
     for path, lang in ((root / "module.py", "python"), (matrix, "yaml")):
@@ -62,18 +68,18 @@ def test_sdk_matrix_order_assignments_and_resume(project):
         profile = row["profile"]
         assert profile["agents"] == profile["entities"] == size
         assert profile["time_s"] == 1
-        assert profile["activations"] == 4 * (1 if strategy == "one" else size)
+        assert profile["activations"] == 200 * (1 if strategy == "one" else size)
         assert profile["messages"] == (0 if strategy == "one" else size * (size - 1))
     with (output / "results.csv").open(encoding="utf-8", newline="") as file:
         assert [r["run_id"] for r in csv.DictReader(file)] == [r["run_id"] for r in rows]
     assert [g["ok"] for g in _json(output / "aggregates.json")] == [5] * 4
     # Потеря производного файла не должна перезапускать сессии даже при K=N.
     (output / "results.csv").unlink()
-    assert run_experiment(*project) == rows
+    assert run_experiment(*template) == rows
     assert (output / "results.csv").is_file()
     (root / "module.py").write_text("raise RuntimeError('changed')", encoding="utf-8")
     with pytest.raises(ValueError, match="входы"):
-        run_experiment(*project)
+        run_experiment(*template)
     assert _json(output / "results.json") == rows
 
 

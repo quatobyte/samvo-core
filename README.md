@@ -89,17 +89,39 @@ samvo view scratch/my_project --matrix scratch/matrix.yaml --output scratch/view
 
 Первая команда запускает доверенный модуль на паузе. Выбери UID, нажми «Шаг», включи векторы и следы. Вторая открывает запись M08 с перемоткой, без исполнения проекта. Третья использует матрицу M10: кнопка «Запустить / продолжить» выполняет серию и открывает экспорт CSV/JSON. `--no-browser` только печатает адрес для ручного открытия. [Пример с сенсором, действием, составной моделью и GLB](docs/SDK.md#сцена-и-инструменты--m11). Проверка вехи: `.\.venv\Scripts\python.exe -m pytest -q tests/test_visuals.py tests/test_viewer.py tests/test_project.py`.
 
-## Работа с Codex
+## Приёмка из wheel · M12
 
-Открой в Codex папку с этим README. [AGENTS.md](AGENTS.md) задаёт правила, [план разработки](docs/ROADMAP.md) указывает текущую задачу. Первая команда для продолжения работы
+Из корня репозитория после `bootstrap.ps1` собери пакет в новый временный каталог. Установка в отдельную среду не использует редактируемую копию Samvo. Команды ничего не публикуют.
 
-> Выполни только M12 по prompts/M12.md. Сверь изменения с docs/DECISIONS.md, прогони проверки и обнови статус в docs/ROADMAP.md. Без коммита и push.
+```powershell
+$repo = $PWD.Path
+$work = Join-Path $env:TEMP ("Samvo " + [guid]::NewGuid())
+.\.venv\Scripts\python.exe -m pip wheel . --no-deps --no-build-isolation -w $work
+.\.venv\Scripts\python.exe -m venv "$work\env"
+Push-Location $work
+$wheel = (Get-Item .\samvo-*.whl).FullName
+.\env\Scripts\python.exe -m pip install -c "$repo\requirements-dev.lock" $wheel
+.\env\Scripts\python.exe -m pip check
+.\env\Scripts\python.exe -I -c "import samvo; print(samvo.__file__)"
+.\env\Scripts\create.exe my_project
+.\env\Scripts\samvo.exe check my_project
+.\env\Scripts\samvo.exe run my_project --headless
+.\env\Scripts\python.exe -m pip install -c "$repo\requirements-dev.lock" pytest
+.\env\Scripts\python.exe -I -m pytest -q "$repo\tests"
+Pop-Location
+```
+
+Импорт должен вести в `env\Lib\site-packages`. Тесты создают [два разных проекта](docs/SDK.md#два-независимых-проекта--m12) в обоих порядках. Для ручной проверки второго используй тот же `$work` и команды из `env\Scripts`. Повторный `create my_project` должен вернуть код 2 и не перезаписать файлы. [Результаты по решениям 01–35 и ограничения](docs/ROADMAP.md#приёмка-m12).
+
+## Проверка исходников
+
+[AGENTS.md](AGENTS.md) задаёт правила работы, [план](docs/ROADMAP.md) содержит статус вех.
 
 ```powershell
 .\tools\check.ps1
 ```
 
-Скрипт проверяет зависимости, Ruff и тесты. Альтернатива на Linux или macOS после создания и активации venv — `python -m pip install -e ".[dev]"`, `python -m ruff check .`, `python -m ruff format --check .` и `python -m pytest -q`. Контрольная конфигурация версий для Windows хранится в [requirements-dev.lock](requirements-dev.lock).
+Скрипт проверяет зависимости, Ruff и тесты. На Linux с доступным `/proc` после создания и активации venv — `python -m pip install -e ".[dev]"`, `python -m pip check`, `python -m ruff check .`, `python -m ruff format --check .` и `python -m pytest -q`. Для приёмки wheel на Linux используй новую среду, `env/bin` вместо `env\Scripts` и тот же файл `.whl` вместо `-e .`. Контрольная конфигурация версий для Windows хранится в [requirements-dev.lock](requirements-dev.lock). Полный набор с воркерами и измерением памяти не рассчитан на macOS.
 
 ## Карта проекта
 

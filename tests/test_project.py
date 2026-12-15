@@ -1,3 +1,4 @@
+import ast
 import json
 import subprocess
 import sys
@@ -8,6 +9,8 @@ import numpy as np
 import pytest
 import yaml
 
+from samvo.backends import BackendRegistry, KinematicBackend, NodeBackend
+from samvo.core import simulate
 from samvo.project import inspect_project, scaffold
 from samvo.records import Replay
 
@@ -28,10 +31,14 @@ def invoke(*args):
     )
 
 
+def installed(name):
+    executable = f"{name}.exe" if sys.platform == "win32" else name
+    return Path(sysconfig.get_path("scripts")) / executable
+
+
 def test_installed_create_and_headless(tmp_path):
-    executable = "create.exe" if sys.platform == "win32" else "create"
     path = tmp_path / "space in path" / "my_project"
-    create = [Path(sysconfig.get_path("scripts")) / executable, path]
+    create = [installed("create"), path]
     subprocess.run(create, check=True, timeout=30)
     assert subprocess.run(create, capture_output=True, timeout=30).returncode != 0
     assert invoke("check", path).returncode == 0
@@ -44,12 +51,93 @@ def test_installed_create_and_headless(tmp_path):
     assert invoke("run", path, "--headless").stdout == run.stdout
 
 
+@pytest.mark.parametrize("order", [("my_project", "graph"), ("graph", "my_project")])
+def test_sdk_independent_projects(tmp_path, monkeypatch, order):
+    sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
+    section = sdk.read_text(encoding="utf-8").split("## Два независимых проекта", 1)[1]
+    root = tmp_path / "два проекта"
+    root.mkdir()
+    factories = {"my_project": ("kinematic", KinematicBackend), "graph": ("nodes", NodeBackend)}
+    registry = BackendRegistry()
+    for name in order:
+        subprocess.run([installed("create"), name], cwd=root, check=True, timeout=30)
+        registry.register(*factories[name])
+    graph = root / "graph"
+    for path, block in zip(
+        ("manifest.yaml", "configs/graph.yaml"), section.split("```yaml\n")[1:3], strict=True
+    ):
+        (graph / path).write_text(block.split("```", 1)[0], encoding="utf-8")
+    code = section.split("```python\n", 1)[1].split("```", 1)[0]
+    (graph / "module.py").write_text(code, encoding="utf-8")
+
+    # Отдельный реестр на перестановку; оба одноимённых класса живут одновременно.
+    monkeypatch.setattr("samvo.project.registry", registry)
+    projects = [inspect_project(root / name) for name in order]
+    modules = [spec.load_module() for spec in projects]
+    for name, spec, module in zip(order, projects, modules, strict=True):
+        result = simulate(
+            module(),
+            spec.backend,
+            physics_hz=spec.physics_hz,
+            steps=spec.steps,
+            seed=spec.seed,
+            entities=spec.entities,
+            communication=spec.communication,
+        )
+        assert result["steps"] == 200 and result["time_s"] == 1
+        if name == "graph":
+            assert result["entities"] == [{"uid": 1, "node": 2}, {"uid": 2, "node": 0}]
+        else:
+            (point,) = result["entities"]
+            assert point["position"] == pytest.approx([1, 0, 0])
+        subprocess.run([installed("samvo"), "check", name], cwd=root, check=True, timeout=30)
+        output = subprocess.check_output(
+            [installed("samvo"), "run", name, "--headless"], cwd=root, timeout=30
+        )
+        assert json.loads(output) == result
+
+
+def test_sdk_two_points(project):
+    sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
+    section = sdk.read_text(encoding="utf-8").split("## Создание и запуск проекта", 1)[1]
+    for path, lang in (("manifest.yaml", "yaml"), ("module.py", "python")):
+        code = section.split(f"```{lang}\n", 1)[1].split("```", 1)[0]
+        (project / path).write_text(code, encoding="utf-8")
+    run = invoke("run", project, "--headless")
+    assert run.returncode == 0, run.stderr
+    first, second = json.loads(run.stdout)["entities"]
+    assert first["position"] == pytest.approx([1, 0, 0])
+    assert second["position"] == pytest.approx([1, 0, 0])
+
+
+def test_sdk_replay_reader(project):
+    sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
+    section = sdk.read_text(encoding="utf-8").split("## Журнал и реплей", 1)[1]
+    code = section.split("```python\n", 1)[1].split("```", 1)[0]
+    archive = project.parent / "public.svr"
+    run = invoke("run", project, "--headless", "--replay", archive, "--frame-hz", "10")
+    assert run.returncode == 0, run.stderr
+    output = subprocess.check_output(
+        [sys.executable, "-I", "-X", "utf8", "-c", code],
+        cwd=archive.parent,
+        encoding="utf-8",
+        timeout=30,
+    )
+    steps, position, _ = output.splitlines()
+    assert ast.literal_eval(steps) == tuple(range(0, 201, 20))
+    assert ast.literal_eval(position) == pytest.approx([0.5, 0, 0])
+
+
 def test_template_checkpoint_cli(project):
     points = project / "save points"
     args = ("run", project, "--headless")
-    saved = invoke(*args, "--checkpoint", points, "--until", "100")
+    saved = invoke(*args, "--checkpoint", points, "--checkpoint-every", "25", "--until", "100")
     assert saved.returncode == 0, saved.stderr
     assert json.loads(saved.stdout)["entities"][0]["position"][0] == pytest.approx(0.5)
+    assert {p.stem for p in points.glob("*.svc")} == {"0", "25", "50", "75", "100"}
+    next_step = invoke(*args, "--restore", points, "--until", "101")
+    assert next_step.returncode == 0, next_step.stderr
+    assert json.loads(next_step.stdout)["entities"][0]["position"][0] == pytest.approx(0.505)
     resumed = invoke(*args, "--restore", points)
     assert resumed.returncode == 0, resumed.stderr
     assert resumed.stdout == invoke(*args).stdout
@@ -90,12 +178,14 @@ def test_sdk_spawn_programs_example(project):
     assert json.loads(run.stdout)["entities"] == [{"uid": 1, "value": 2}, {"uid": 2, "value": 200}]
 
 
-def test_sdk_trusted_workers_example(project):
+@pytest.mark.parametrize("workers", [1, 2])
+def test_sdk_trusted_workers_example(project, workers):
     sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
     section = sdk.read_text(encoding="utf-8").split("## Участники и бюджеты", 1)[1]
     blocks = section.split("```python\n")[1:3]
     for name, block in zip(("behavior.py", "module.py"), blocks, strict=True):
-        (project / name).write_text(block.split("```", 1)[0], encoding="utf-8")
+        code = block.split("```", 1)[0].replace("workers=2", f"workers={workers}")
+        (project / name).write_text(code, encoding="utf-8")
     run = invoke("run", project, "--headless")
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout)["entities"] == [{"uid": 1, "value": 2}, {"uid": 2, "value": 2}]
