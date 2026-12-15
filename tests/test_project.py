@@ -43,6 +43,30 @@ def test_installed_create_and_headless(tmp_path):
     assert invoke("run", path, "--headless").stdout == run.stdout
 
 
+def test_sdk_delayed_message_example(project):
+    sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
+    section = sdk.read_text(encoding="utf-8").split("## Сенсоры и связь", 1)[1]
+    code = section.split("```python\n", 1)[1].split("```", 1)[0]
+    config = section.split("```yaml\n", 1)[1].split("```", 1)[0]
+    (project / "module.py").write_text(code, encoding="utf-8")
+    (project / "configs/world.yaml").write_text(config, encoding="utf-8")
+    assert invoke("check", project).returncode == 0
+    run = invoke("run", project, "--headless")
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout)
+    assert result["entities"][1]["position"] == pytest.approx([2.5, 0, 0])
+
+
+@pytest.mark.parametrize(
+    "options", ["null", "{typo: 1}", "{delay: -1}", "{loss: 2}", "{limit: true}"]
+)
+def test_invalid_communication_yaml(project, options):
+    config = f"physics_hz: 5\nsteps: 1\ncommunication: {options}"
+    (project / "configs/world.yaml").write_text(config, encoding="utf-8")
+    with pytest.raises(ValueError):
+        inspect_project(project)
+
+
 def test_sdk_command_example(project):
     sdk = Path(__file__).resolve().parents[1] / "docs" / "SDK.md"
     section = sdk.read_text(encoding="utf-8").split("## Снимок и команды", 1)[1]

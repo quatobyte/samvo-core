@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING, Literal
 from .entities import Entity
 
 if TYPE_CHECKING:
+    from .communication import Message, Send
     from .core import World
+    from .sensors import Measurement
 
 Scalar = int | float | bool
 Value = Scalar | tuple[Scalar, ...]
@@ -38,6 +40,7 @@ class Packet:
     intents: tuple[Intent, ...] = ()
     part: int = 0
     parts: int = 1
+    messages: tuple[Send, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,11 +67,29 @@ class Target:
     fields: tuple[tuple[str, Value], ...]
 
 
+def observe(world: World, uid: int) -> Target:
+    """Общая неизменяемая проекция для всех обнаружений UID в одном Snapshot."""
+    item = world.get(uid)
+    if uid in world._observed:
+        return world._observed[uid]
+    fields = []
+    for name, field in item._pool.fields.items():
+        if field.visible:
+            value = getattr(item, name)
+            fields.append((name, tuple(value.tolist()) if field.default.ndim else value))
+    target = Target(uid, tuple(fields))
+    if world._computing:
+        world._observed[uid] = target
+    return target
+
+
 @dataclass(frozen=True, slots=True)
 class Observation:
     header: Header
     targets: tuple[Target, ...]
     results: tuple[ActionResult, ...]
+    measurements: tuple[Measurement, ...] = ()
+    messages: tuple[Message, ...] = ()
 
 
 Source = Callable[[tuple[Observation, ...]], Iterable[Packet]]
@@ -81,6 +102,8 @@ class Assignment:
     priority: int = 100
     owner_uid: int | None = None
     limit: int = 64
+    frequency: int | None = None
+    scheduling: str = "strict"
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 
 from .backends import SimulationBackend, registry
+from .communication import Communication
 
 
 def scaffold(destination: Path) -> None:
@@ -48,6 +49,7 @@ class Project:
     seed: int
     entities: tuple[dict, ...]
     backend: SimulationBackend
+    communication: Communication
 
 
 def inspect_project(directory: Path) -> Project:
@@ -89,4 +91,22 @@ def inspect_project(directory: Path) -> Project:
         physics = _read(_file(root, path, (".yaml", ".yml")))
     hz = config["physics_hz"]
     backend = registry.create(data["backend"], physics, hz)
-    return Project(entry, classname, hz, config["steps"], seed, tuple(entities), backend)
+    options = config.get("communication", {})
+    if not isinstance(options, dict) or options.keys() - {
+        "max_range",
+        "delay",
+        "loss",
+        "max_bytes",
+        "limit",
+    }:
+        raise ValueError("communication: ожидается отображение с параметрами связи")
+    return Project(
+        entry,
+        classname,
+        hz,
+        config["steps"],
+        seed,
+        tuple(entities),
+        backend,
+        Communication(**options),
+    )

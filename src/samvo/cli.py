@@ -52,6 +52,7 @@ def main() -> int:
         steps=spec.steps,
         seed=spec.seed,
         entities=spec.entities,
+        communication=spec.communication,
     )
     print(json.dumps(outcome, allow_nan=False))
     return 0

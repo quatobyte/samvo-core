@@ -1,9 +1,11 @@
 """Мир, структурный барьер и цикл симуляции."""
 
+import json
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from hashlib import blake2b
 from weakref import WeakValueDictionary
 
 import numpy as np
@@ -11,11 +13,16 @@ from numpy.typing import NDArray
 
 from ._compute import Commands
 from .backends import Capabilities, ModelEntity, SimulationBackend
-from .commands import Action, ActionResult, Assignment, Candidate, ConflictResolver, Source
+from .commands import Action, ActionResult, Assignment, Candidate, ConflictResolver, Source, Target
+from .communication import Communication, Groups
 from .entities import Agent, Batch, Entity, Pool
+from .events import EXTERNAL, MEASUREMENT, MESSAGE, EventQueue
 from .scheduling import Clock, Scheduler, System
+from .sensors import Sensor, SensorSuite
+from .spatial import SpatialHash
 
 _POINT_WORLD = Capabilities(dimensions=3)
+_DEFAULT_COMMUNICATION = Communication()
 
 
 class _PointView(np.ndarray):
@@ -38,6 +45,7 @@ class World:
         max_entities: int | None = None,
         seed: int = 0,
         capabilities: Capabilities = _POINT_WORLD,
+        communication: Communication = _DEFAULT_COMMUNICATION,
     ) -> None:
         self.clock = Clock(physics_hz)
         self.scheduler = Scheduler(self.clock, systems)
@@ -52,6 +60,12 @@ class World:
         self.model_types: tuple[type[ModelEntity], ...] = ()
         self.seed = seed
         self.rng = np.random.default_rng(seed)
+        self._streams: dict[tuple[str | int, ...], np.random.Generator] = {}
+        self._communication = communication
+        self._events = EventQueue()
+        self._sensors = SensorSuite()
+        self._spatial: SpatialHash | None = None
+        self._observed: dict[int, Target] = {}
         self._limit = max_entities
         self._pools: dict[type[Entity], Pool] = {}
         self._types: dict[str, type[Entity]] = {}
@@ -63,6 +77,7 @@ class World:
         self._commands: Commands | None = None
         self._computing = False
         self._point_views = WeakValueDictionary()
+        self.groups = Groups(self)
         if capabilities.dimensions == 3:
             self._register(Entity)
         if capabilities.model is not None:
@@ -77,6 +92,7 @@ class World:
             return
         if kind.__name__ in self._types:
             raise ValueError(f"Неоднозначное имя типа: {kind.__name__}")
+        self.groups.check_type(kind.__name__)
         if kind is Entity and self.capabilities.dimensions != 3:
             raise ValueError("Точка Entity требует трёхмерный backend")
         if issubclass(kind, ModelEntity):
@@ -101,6 +117,51 @@ class World:
     def entities(self) -> tuple[Entity, ...]:
         return tuple(self._entities.values())
 
+    def rng_for(self, *keys: str | int) -> np.random.Generator:
+        """Независимый поток с устойчивым ключом, без hash() процесса."""
+        if not keys or any(type(key) not in (str, int) for key in keys):
+            raise ValueError("Ключ RNG должен содержать строки или целые числа")
+        if keys not in self._streams:
+            data = json.dumps((self.seed, *keys), separators=(",", ":")).encode()
+            seed = int.from_bytes(blake2b(data, digest_size=16).digest(), "big")
+            self._streams[keys] = np.random.default_rng(seed)
+        return self._streams[keys]
+
+    def schedule(
+        self,
+        step: int,
+        callback: Callable[["World"], None],
+        *,
+        priority: int = 100,
+        source_uid: int = 0,
+    ) -> None:
+        """Запланировать в setup разовый вызов перед системами на границе step."""
+        if self._ready:
+            raise RuntimeError("Статическое расписание уже зафиксировано")
+        if type(step) is not int or step < 0 or type(priority) is not int or not callable(callback):
+            raise ValueError("Неверный шаг, приоритет или обработчик события")
+        if type(source_uid) is not int or source_uid != 0:
+            self.get(source_uid)
+        self._events.push(step, EXTERNAL, priority, source_uid, source_uid, callback)
+
+    def add_sensor(self, uid: int, name: str, sensor: Sensor, **options) -> None:
+        if self._ready:
+            raise RuntimeError("Сенсоры регистрируются до старта")
+        self._sensors.add(self, uid, name, sensor, **options)
+
+    @property
+    def communication(self) -> Communication:
+        return self._communication
+
+    @property
+    def spatial(self) -> SpatialHash:
+        # Только в неизменном снимке несколько запросов могут разделять индекс.
+        if not self._computing:
+            return SpatialHash.from_world(self)
+        if self._spatial is None:
+            self._spatial = SpatialHash.from_world(self)
+        return self._spatial
+
     def _points(self) -> Pool:
         if Entity not in self._pools:
             raise AttributeError("Точки Entity доступны только в трёхмерном мире")
@@ -109,7 +170,7 @@ class World:
     def _point_view(self, name: str) -> NDArray[np.float64]:
         pool = self._points()
         data = pool.columns[name][: len(pool.items)]
-        if self._computing or (self._ready and self._commands is None):
+        if self._computing or (self._ready and self._commands is None and not self._sensors):
             return data
         view = data.view(_PointView)
         view._views = self._point_views
@@ -177,6 +238,23 @@ class World:
         if self._ready:
             self._deaths[uid] = item
         else:
+            self._remove({uid: item})
+
+    def _remove(self, removed: dict[int, Entity]) -> None:
+        self._events.discard(removed)
+        obsolete = [
+            key
+            for key in self._streams
+            if (key[0] == "sensor" and len(key) == 4 and key[1] in removed)
+            or (key[0] == "link" and len(key) == 4 and (key[1] in removed or key[2] in removed))
+        ]
+        for key in obsolete:
+            del self._streams[key]
+        for uid, item in removed.items():
+            self.groups.remove(uid)
+            self._sensors.remove(uid)
+            if self._commands is not None:
+                self._commands.remove(uid)
             item._pool.remove(uid)
             del self._entities[uid]
 
@@ -212,23 +290,32 @@ class World:
             yield
         finally:
             self._computing = False
+            self._spatial = None
+            self._observed.clear()
             for array in arrays:
                 array.flags.writeable = True
 
     def prepare(self) -> None:
         if self._ready:
             raise RuntimeError("Мир уже подготовлен")
+        self._sensors.prepare(self)
         self._ready = True
 
     def _commit(self) -> None:
         try:
-            if self._commands is None:
-                self._commit_structure()
-            else:
+            commands = self._commands
+            if commands is not None or self._sensors:
                 with self._snapshot():
-                    plan = self._commands.plan(self)
-                self._commit_structure()
-                self._commands.publish(self, plan)
+                    for step, uid, measurement in self._sensors.sample(self):
+                        if commands is not None:
+                            self._events.push(step, MEASUREMENT, 0, uid, uid, measurement)
+                    if commands is not None:
+                        for event in self._events.due(self.clock.k, MESSAGE):
+                            commands.deliver(event)
+                        plan = commands.plan(self)
+            self._commit_structure()
+            if commands is not None:
+                commands.publish(self, plan)
         finally:
             self._deaths.clear()
             self._births.clear()
@@ -241,9 +328,8 @@ class World:
         changes.subtract(item._pool for item in self._deaths.values())
         for pool, delta in changes.items():
             pool.reserve(len(pool.items) + delta, self._limit)
-        for uid, item in self._deaths.items():
-            item._pool.remove(uid)
-            del self._entities[uid]
+        if self._deaths:
+            self._remove(self._deaths)
         for item, values in self._births:
             item._pool.add(item, values)
             self._entities[item.uid] = item
@@ -278,6 +364,7 @@ def simulate(
     steps: int,
     seed: int = 0,
     entities: Sequence[dict] = (),
+    communication: Communication = _DEFAULT_COMMUNICATION,
 ) -> dict:
     backend.validate_step(physics_hz)
     world = World(
@@ -287,6 +374,7 @@ def simulate(
         max_entities=module.max_entities,
         seed=seed,
         capabilities=backend.capabilities,
+        communication=communication,
     )
     world._load(entities)
     module.setup(world)
@@ -294,6 +382,8 @@ def simulate(
     dt = 1 / physics_hz
     with backend.session(world), world.scheduler.session(world):
         for _ in range(steps):
+            for event in world._events.due(world.clock.k, EXTERNAL):
+                event.payload(world)
             world.scheduler.update(world)
             world._commit()
             backend.step(world, dt)

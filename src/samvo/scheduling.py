@@ -9,6 +9,8 @@ from math import isfinite
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from numpy.random import Generator
+
     from .core import World
 
 
@@ -36,6 +38,7 @@ class Clock:
 
 
 class System(ABC):
+    rng: Generator
     frequency: int
     priority: int | float = 100
     scheduling = "strict"
@@ -53,27 +56,18 @@ class System(ABC):
         return None
 
 
-class _Task:
-    def __init__(self, registration_id: int, kind: type[System], hz: int) -> None:
-        if not isinstance(kind, type) or not issubclass(kind, System):
-            raise TypeError("В Module.systems ожидаются классы System")
-        frequency = getattr(kind, "frequency", hz)
+class Cadence:
+    def __init__(self, hz: int, frequency: int | None, scheduling: str, name: str = "Задача"):
+        if frequency is None:
+            frequency = hz
         if type(frequency) is not int or not 0 < frequency <= hz:
-            raise ValueError(f"{kind.__name__}: frequency должна быть целым числом от 1 до {hz}")
-        if kind.scheduling not in ("strict", "accumulator"):
-            raise ValueError(f"{kind.__name__}: неизвестный режим scheduling")
-        if kind.scheduling == "strict" and hz % frequency:
-            raise ValueError(f"{kind.__name__}: в режиме strict frequency должна делить {hz}")
-        priority = kind.priority
-        if type(priority) is not int and not (type(priority) is float and isfinite(priority)):
-            raise ValueError(f"{kind.__name__}: priority должен быть конечным числом")
-
-        self.registration_id = registration_id
-        self.priority = priority
+            raise ValueError(f"{name}: frequency должна быть целым числом от 1 до {hz}")
+        if scheduling not in ("strict", "accumulator"):
+            raise ValueError(f"{name}: неизвестный режим scheduling")
+        if scheduling == "strict" and hz % frequency:
+            raise ValueError(f"{name}: в режиме strict frequency должна делить {hz}")
         self.frequency = frequency
-        self.period = hz // frequency if kind.scheduling == "strict" else None
-        self.system = kind()
-        self.last_k: int | None = None
+        self.period = hz // frequency if scheduling == "strict" else None
         self.accumulator = 0
 
     def due(self, k: int, hz: int) -> bool:
@@ -86,6 +80,20 @@ class _Task:
             return False
         self.accumulator -= hz
         return True
+
+
+class _Task(Cadence):
+    def __init__(self, registration_id: int, kind: type[System], hz: int) -> None:
+        if not isinstance(kind, type) or not issubclass(kind, System):
+            raise TypeError("В Module.systems ожидаются классы System")
+        super().__init__(hz, getattr(kind, "frequency", hz), kind.scheduling, kind.__name__)
+        priority = kind.priority
+        if type(priority) is not int and not (type(priority) is float and isfinite(priority)):
+            raise ValueError(f"{kind.__name__}: priority должен быть конечным числом")
+        self.registration_id = registration_id
+        self.priority = priority
+        self.system = kind()
+        self.last_k: int | None = None
 
 
 class Scheduler:
@@ -102,6 +110,7 @@ class Scheduler:
         failure = None
         try:
             for task in self._tasks:
+                task.system.rng = world.rng_for("system", task.registration_id)
                 task.system.initialize(world)
                 initialized.append(task.system)
             yield

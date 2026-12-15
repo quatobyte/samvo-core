@@ -20,8 +20,11 @@ from .commands import (
     Observation,
     Packet,
     Source,
-    Target,
+    observe,
 )
+from .communication import Message, Send, route
+from .events import MEASUREMENT, MESSAGE, Event, delay_steps
+from .scheduling import Cadence
 
 if TYPE_CHECKING:
     from .core import World
@@ -33,14 +36,11 @@ def _index(value: int) -> bool:
     return type(value) is int and 0 <= value < 2**63
 
 
-def _observe(world: World, uid: int) -> Target:
-    item = world.get(uid)
-    fields = []
-    for name, field in item._pool.fields.items():
-        if field.visible:
-            value = getattr(item, name)
-            fields.append((name, tuple(value.tolist()) if field.default.ndim else value))
-    return Target(uid, tuple(fields))
+@dataclass(frozen=True, slots=True)
+class _Dispatch:
+    assignment: Assignment
+    message: Message
+    recipients: tuple[int, ...]
 
 
 @dataclass
@@ -48,6 +48,7 @@ class _Plan:
     active: dict[Channel, Candidate]
     results: list[ActionResult]
     writes: dict
+    outgoing: list[_Dispatch]
 
 
 class Commands:
@@ -66,14 +67,27 @@ class Commands:
         if len(self.actions) != len(actions):
             raise ValueError("Повторное имя команды")
         self.assignments = {}
+        self._cadences = {}
+        self._listeners = defaultdict(list)
+        self._messages = defaultdict(list)
+        self._measurements = defaultdict(list)
+        self._feedback = defaultdict(list)
+        self._delay = max(1, delay_steps(world.communication.delay, world.clock.physics_hz))
         for assignment in assignments:
             key = assignment.assignment_id
             if not _index(key) or key in self.assignments:
                 raise ValueError("Неверный или повторный ID назначения")
             if type(assignment.priority) is not int or not _index(assignment.limit):
                 raise ValueError("Неверный приоритет или лимит назначения")
+            self._cadences[key] = Cadence(
+                world.clock.physics_hz,
+                assignment.frequency,
+                assignment.scheduling,
+                f"Assignment {key}",
+            )
             if assignment.owner_uid is not None:
                 world.get(assignment.owner_uid)
+                self._listeners[assignment.owner_uid].append(key)
             rights = {}
             for uid, names in assignment.rights.items():
                 item = world.get(uid)
@@ -90,24 +104,33 @@ class Commands:
         self.active: dict[Channel, Candidate] = {}
         self.results: tuple[ActionResult, ...] = ()
 
+    def deliver(self, event: Event) -> None:
+        inbox = self._measurements if event.stage == MEASUREMENT else self._messages
+        for key in self._listeners.get(event.recipient, ()):
+            inbox[key].append(event.payload)
+
+    def remove(self, uid: int) -> None:
+        for key in self._listeners.pop(uid, ()):
+            del self.assignments[key], self._cadences[key]
+            self._feedback.pop(key, None)
+            self._measurements.pop(key, None)
+            self._messages.pop(key, None)
+
     def _snapshot(self, world: World) -> tuple[Observation, ...]:
-        feedback = defaultdict(list)
-        for result in self.results:
-            feedback[result.candidate.assignment_id].append(result)
-        targets = {}
         observations = []
         for key, assignment in self.assignments.items():
-            if assignment.owner_uid is not None and assignment.owner_uid not in world._entities:
+            if not self._cadences[key].due(world.clock.k, world.clock.physics_hz):
                 continue
-            visible = []
-            for uid in assignment.rights:
-                if uid in world._entities:
-                    if uid not in targets:
-                        targets[uid] = _observe(world, uid)
-                    visible.append(targets[uid])
+            visible = tuple(
+                observe(world, uid) for uid in assignment.rights if uid in world._entities
+            )
             observations.append(
                 Observation(
-                    Header(self.run_id, world.clock.k, key), tuple(visible), tuple(feedback[key])
+                    Header(self.run_id, world.clock.k, key),
+                    visible,
+                    tuple(self._feedback.pop(key, ())),
+                    tuple(self._measurements.pop(key, ())),
+                    tuple(self._messages.pop(key, ())),
                 )
             )
         return tuple(observations)
@@ -130,13 +153,15 @@ class Commands:
         for spec, value in zip(action.args, intent.args, strict=True):
             spec.check(value)
 
-    def _collect(self, world: World) -> list[Candidate]:
+    def _collect(self, world: World) -> tuple[list[Candidate], list[_Dispatch]]:
         observations = self._snapshot(world)
         expected = {obs.header.assignment_id: obs.header for obs in observations}
         counts = {}
         received = defaultdict(set)
         sequences = defaultdict(set)
+        sent = defaultdict(set)
         candidates = []
+        outgoing = []
         for packet in self.source(observations):
             if type(packet) is not Packet or type(packet.header) is not Header:
                 raise ValueError("Неверный формат пакета")
@@ -154,7 +179,11 @@ class Commands:
             if (
                 not _index(packet.part)
                 or not _index(packet.parts)
-                or not packet.part < packet.parts <= max(1, assignment.limit)
+                or not packet.part
+                < packet.parts
+                <= max(
+                    1, assignment.limit, world.communication.limit if assignment.owner_uid else 0
+                )
                 or counts.setdefault(key, packet.parts) != packet.parts
                 or packet.part in received[key]
             ):
@@ -171,9 +200,30 @@ class Commands:
                     raise ValueError("Повторный local_seq")
                 sequences[key].add(intent.local_seq)
                 candidates.append(Candidate(key, assignment.priority, header.step, intent))
+            if type(packet.messages) is not tuple:
+                raise ValueError("Неверный формат сообщений")
+            if packet.messages:
+                sender = assignment.owner_uid
+                if (
+                    sender is None
+                    or len(sent[key]) + len(packet.messages) > world.communication.limit
+                ):
+                    raise ValueError("Нет отправителя или превышен лимит сообщений")
+                for request in packet.messages:
+                    if (
+                        type(request) is not Send
+                        or not _index(request.local_seq)
+                        or request.local_seq in sent[key]
+                    ):
+                        raise ValueError("Неверная отправка или повторный local_seq сообщения")
+                    sent[key].add(request.local_seq)
+                    recipients = route(world, sender, request)
+                    if recipients:
+                        message = Message(sender, header.step, request.payload, request.local_seq)
+                        outgoing.append(_Dispatch(assignment, message, recipients))
         if any(len(received[key]) != counts.get(key) for key in expected):
             raise ValueError("Получены не все пакеты шага")
-        return candidates
+        return candidates, outgoing
 
     def _removed(self, world: World, candidate: Candidate) -> str | None:
         if self.assignments[candidate.assignment_id].owner_uid in world._deaths:
@@ -225,8 +275,8 @@ class Commands:
         return True
 
     def plan(self, world: World) -> _Plan:
-        incoming = self._collect(world)
-        plan = _Plan(self.active.copy(), [], {})
+        incoming, outgoing = self._collect(world)
+        plan = _Plan(self.active.copy(), [], {}, outgoing)
         for key, active in self.active.items():
             if reason := self._removed(world, active):
                 del plan.active[key]
@@ -261,3 +311,25 @@ class Commands:
             pool.columns[name][pool.row(uid)] = data
         self.active = plan.active
         self.results = tuple(plan.results)
+        for result in self.results:
+            key = result.candidate.assignment_id
+            if key in self.assignments:
+                self._feedback[key].append(result)
+
+        # Порядок частей пакета не влияет ни на очередь, ни на выборку потерь.
+        plan.outgoing.sort(key=lambda d: (d.assignment.assignment_id, d.message.local_seq))
+        loss = world.communication.loss
+        for dispatch in plan.outgoing:
+            assignment, message = dispatch.assignment, dispatch.message
+            sender = message.sender_uid
+            for uid in dispatch.recipients:
+                if uid not in self._listeners:
+                    continue
+                if (
+                    loss
+                    and world.rng_for("link", sender, uid, assignment.assignment_id).random() < loss
+                ):
+                    continue
+                world._events.push(
+                    message.step + self._delay, MESSAGE, assignment.priority, sender, uid, message
+                )
