@@ -18,3 +18,35 @@ dist/
 /logs/
 /replays/
 /checkpoints/
+
+# Промпты и инструкции ИИ-агентов на любом уровне
+*[Pp][Rr][Oo][Mm][Pp][Tt]*/
+*.prompt.md
+*.agent.md
+AGENTS.md
+AGENTS.override.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+.github/copilot-instructions.md
+.github/agents/
+.github/instructions/
+.github/skills/
+
+# Локальные настройки, память и сеансы ИИ-инструментов
+.agent/
+.agents/
+.ai/
+.codex/
+.claude/
+.cursor/
+.cursorrules
+.gemini/
+.omp/
+.opencode/
+.windsurf/
+.windsurfrules
+.cline/
+.clinerules
+.aider*
+.mcp.json
