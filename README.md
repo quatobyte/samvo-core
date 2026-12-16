@@ -1,4 +1,9 @@
-# Samvo
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/samvo-dark.png">
+    <img src="docs/assets/samvo.png" alt="Samvo" width="350">
+  </picture>
+</h1>
 
 **Мультиагентные симуляции на Python** · [Быстрый старт](#быстрый-старт) · [Вики ядра](docs/wiki/README.md) · [SDK](docs/SDK.md) · [MIT](LICENSE)
 
