@@ -1,4 +1,4 @@
-# Samvo
+# Samvo Core
 
 **Мультиагентные симуляции на Python** · [Быстрый старт](#быстрый-старт) · [Вики ядра](docs/wiki/README.md) · [SDK](docs/SDK.md) · [MIT](LICENSE)
 
