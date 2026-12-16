@@ -1,0 +1,49 @@
+name: Sync Wiki
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/wiki/**'
+      - 'tools/sync_wiki.py'
+      - '.github/workflows/wiki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: sync-wiki
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Publish GitHub Wiki
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          wiki="$RUNNER_TEMP/wiki"
+          if ! git clone --depth 1 "$repo.wiki.git" "$wiki"; then
+            echo "::error::Проверь доступ к Wiki и сохрани первую страницу Home по адресу $repo/wiki."
+            exit 1
+          fi
+
+          python3 tools/sync_wiki.py "$wiki" "$repo"
+          cd "$wiki"
+          git add -A -- '*.md'
+          if git diff --cached --quiet; then
+            echo 'Wiki уже обновлена.'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'docs: sync wiki from main'
+          git push origin HEAD
